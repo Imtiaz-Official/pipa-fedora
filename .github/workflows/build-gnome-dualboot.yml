@@ -161,8 +161,10 @@ jobs:
               rpmbuild -bb \
                 --define "_sourcedir /sources" \
                 --define "_rpmdir /tmp/rpms" \
+                --define "_enable_debug_packages 0" \
+                --define "debug_package %{nil}" \
                 /sources/libcamera.spec
-              cp -v /tmp/rpms/aarch64/libcamera-0*.rpm /tmp/rpms/aarch64/libcamera-ipa-*.rpm /tmp/rpms/aarch64/libcamera-gstreamer-*.rpm /tmp/rpms/aarch64/libcamera-tools-*.rpm /out/
+              cp -v /tmp/rpms/aarch64/libcamera-0*.rpm /tmp/rpms/aarch64/libcamera-ipa-0*.rpm /tmp/rpms/aarch64/libcamera-gstreamer-0*.rpm /tmp/rpms/aarch64/libcamera-tools-0*.rpm /out/
             '
 
       - name: Upload libcamera RPMs artifact
@@ -197,7 +199,7 @@ jobs:
           mkdir -p images
           docker run --privileged --rm -v "$(pwd)"/images:/build/images -v "/dev:/dev" pipa-fedora-builder gnome
 
-      - name: Prepare GNOME release assets (split if >1.8 GiB)
+      - name: Prepare GNOME release assets (full unsplit archive)
         run: |
           mkdir -p release-files
           zip_file=$(ls -1 images/pipa-fedora-45-gnome-*.zip | head -n 1)
@@ -205,11 +207,15 @@ jobs:
           img_dir="${zip_file%.zip}"
           cp "$img_dir/boot.img" release-files/boot-gnome.img
           size_bytes=$(stat -c%s "$zip_file")
-          if [ "$size_bytes" -gt 1900000000 ]; then
-            split -b 1200m "$zip_file" "release-files/${base_zip}_part_"
-          else
+          echo "GNOME zip size: ${size_bytes} bytes"
+          if [ "$size_bytes" -le 2140000000 ]; then
             cp "$zip_file" "release-files/${base_zip}"
+          else
+            # GitHub Releases caps single assets at 2 GiB (2147483648 bytes);
+            # repack as a single full .tar.zst instead of splitting.
+            tar -C "$img_dir" -cf - boot.img root.img | zstd -T0 -15 -o "release-files/${base_zip%.zip}.tar.zst"
           fi
+          ls -lh release-files
 
       - name: Upload GNOME image artifact
         uses: actions/upload-artifact@v7
@@ -241,7 +247,7 @@ jobs:
           draft: false
           body: |
             Automated ARM64 CI build for Xiaomi Pad 6 (`pipa`):
-            - **Fedora 45 GNOME** (`boot-gnome.img` + `pipa-fedora-45-gnome*.zip*`) with patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` SoftISP helpers), `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM `/var/lib/gdm` rotation permissions, and safe **Reboot to Android** launcher.
+            - **Fedora 45 GNOME** (`boot-gnome.img` + full unsplit `pipa-fedora-45-gnome-*.zip`) with patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` SoftISP helpers), `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM `/var/lib/gdm` rotation permissions, and safe **Reboot to Android** launcher.
             - **Patched `kernel-pipa 7.1.7-2.pipa.fc45`** (`CONFIG_VIDEO_OV13B10=m` + V4L2 selection API, `hi846` reset sequencing fix, `nanosic-hex.patch`, 9.5V PPS `sc8551` fast-charging DTOs).
             - **`PipaDualBootSwitcher.apk`** (`io.pipa.dualboot` — Magisk A/B switcher + partition safety checks + Boot/DTBO backup + Quick Settings tile).
             - **`u-boot-pipa.img`** (mainline U-Boot for `qcom/sm8250-xiaomi-pipa`, testable with `fastboot boot u-boot-pipa.img`).

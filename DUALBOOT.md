@@ -48,9 +48,7 @@
 
 ## Step 3: Flash Fedora 45 GNOME to Slot B
 
-If you downloaded split release parts (`pipa-fedora-45-gnome.zip_part_*`), reassemble and unzip them first:
-- **Linux / WSL:** `cat pipa-fedora-45-gnome.zip_part_* > pipa-fedora-45-gnome.zip && unzip pipa-fedora-45-gnome.zip`
-- **Windows PowerShell:** `cmd /c copy /b pipa-fedora-45-gnome.zip_part_* pipa-fedora-45-gnome.zip` then extract `boot.img` and `root.img`.
+Download and unzip the full release archive (`pipa-fedora-45-gnome-*.zip`) to extract `boot.img` and `root.img`. (If an optional `.tar.zst` archive is provided, extract with `tar -I zstd -xf ...`.)
 
 Reboot to bootloader (`adb reboot bootloader`) and flash Slot B:
 ```bash
