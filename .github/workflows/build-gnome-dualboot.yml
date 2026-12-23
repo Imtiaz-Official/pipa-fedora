@@ -82,7 +82,9 @@ jobs:
               dnf install -y gcc make bison flex bc bzip2 openssl-devel gnutls-devel dtc swig \
                 python3-devel python3-setuptools python3-pyelftools mkbootimg gzip libuuid-devel xxd which
               make qcom_defconfig qcom-phone.config
-              ./scripts/config --set-str DEFAULT_DEVICE_TREE "qcom/sm8250-xiaomi-pipa"
+              # Match CONFIG_LNX_KRNL_IMG_TEXT_OFFSET_BASE (0x80000000) so the ARM64
+              # Image header text_offset is 0x0 instead of wrapping to 0xffffffff80000000.
+              ./scripts/config --set-str DEFAULT_DEVICE_TREE "qcom/sm8250-xiaomi-pipa" --set-val TEXT_BASE 0x80000000
               make olddefconfig
               make -j"$(nproc)"
               gzip -c u-boot-nodtb.bin > u-boot-nodtb.bin.gz
