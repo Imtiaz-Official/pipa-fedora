@@ -80,7 +80,7 @@ jobs:
               set -euo pipefail
               cd /u-boot
               dnf install -y gcc make bison flex bc bzip2 openssl-devel gnutls-devel dtc swig \
-                python3-devel python3-setuptools python3-pyelftools mkbootimg gzip libuuid-devel
+                python3-devel python3-setuptools python3-pyelftools mkbootimg gzip libuuid-devel xxd which
               make qcom_defconfig qcom-phone.config
               ./scripts/config --set-str DEFAULT_DEVICE_TREE "qcom/sm8250-xiaomi-pipa"
               make olddefconfig
