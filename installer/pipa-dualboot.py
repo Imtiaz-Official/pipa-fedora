@@ -1618,13 +1618,26 @@ class DualBootOrchestrator:
         return bdir
 
     def restore_android_slot_a(self) -> None:
+        self.progress(10, "Checking Platform Tools & current tablet slot...")
         self.tools.ensure_platform_tools()
+
+        # If currently booted in Android on Slot A already, report cleanly without forced reboot
+        if not self.tools.fastboot_devices() and not discover_serial_ports(include_generic_usb=False) and self.tools.adb_devices():
+            assert self.tools.adb
+            res = self.tools._run([self.tools.adb, "shell", "getprop", "ro.boot.slot_suffix"], timeout=8)
+            suffix = (res.stdout or "").strip().lower()
+            if suffix == "_a":
+                self.log("OK", "Tablet is already booted on Android (Slot A).")
+                self.progress(100, "Already on Android (Slot A).")
+                return
+
         # If currently in installer agent, ask it to reboot to bootloader first
         ports_to_try = [self.agent_port] if self.agent_port else discover_serial_ports(include_generic_usb=False)
         for p in ports_to_try:
             if not p:
                 continue
             try:
+                self.progress(30, f"Rebooting installer agent ({p}) to Fastboot...")
                 with PipaAgentClient(p, self.log) as cli:
                     cli.reboot("bootloader")
                 self.agent_port = None
@@ -1632,12 +1645,18 @@ class DualBootOrchestrator:
             except Exception:
                 pass
         if not self.tools.fastboot_devices() and self.tools.adb_devices():
+            self.progress(30, "Rebooting tablet into Fastboot...")
             self.tools.reboot_adb_to_bootloader()
+        self.progress(55, "Waiting for Fastboot bootloader...")
         self.tools.wait_for_fastboot(timeout=45)
+        self.progress(75, "Verifying Xiaomi Pad 6 (pipa)...")
         self.tools.verify_pipa_fastboot()
+        self.progress(88, "Setting active slot to 'a'...")
         self.tools.fastboot_set_active("a")
+        self.progress(95, "Rebooting into Android (Slot A)...")
         self.tools.fastboot_reboot()
         self.log("OK", "Tablet switched to Slot A (Android / HyperOS) and rebooting!")
+        self.progress(100, "Switched to Android (Slot A) and rebooting.")
 
     def flash_and_provision(
         self,
@@ -1870,6 +1889,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.step_done = [False, False, False, False, False]
             self._fb_cache: Dict[str, Tuple[str, str]] = {}
             self._last_mode: Optional[str] = None
+            self._none_streak: int = 0
             self._poll_inflight = False
 
             self.orch = DualBootOrchestrator(
@@ -2996,7 +3016,11 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         def on_restore_android(self) -> None:
             if not messagebox.askyesno(APP_TITLE, "Switch active slot back to Slot A (Android / HyperOS) and reboot?"):
                 return
-            self.run_bg("Switching back to Android Slot A...", self.orch.restore_android_slot_a)
+            self.run_bg(
+                "Checking / switching back to Android Slot A...",
+                self.orch.restore_android_slot_a,
+                on_done=lambda: self.refresh_device_status(manual=True),
+            )
 
         # --- Navigation & Continuous Live Device Detection ---
         def show_step(self, idx: int) -> None:
@@ -3052,6 +3076,14 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             root.after(2200, self._start_auto_device_monitor)
 
         def _apply_snapshot_to_ui(self, snap: DeviceSnapshot, adb_path: Optional[str], fb_path: Optional[str], manual: bool) -> None:
+            # Debounce brief transient USB/ADB server hiccups during polling
+            if snap.mode == "none" and not manual and self._last_mode not in (None, "none"):
+                self._none_streak += 1
+                if self._none_streak < 2:
+                    return
+            else:
+                self._none_streak = 0
+
             mode_colors = {
                 "adb": (SUCCESS, SUCCESS_BG),
                 "fastboot": (ACCENT, ACCENT_BG),
