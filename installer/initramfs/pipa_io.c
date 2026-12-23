@@ -156,11 +156,20 @@ static int cmd_getline(const char *tty) {
     }
 }
 
-static int cmd_stream(const char *tty) {
+static int cmd_stream(const char *tty, const char *header) {
     int fd = open_raw_tty(tty);
     if (fd < 0) {
         perror("open tty");
         return 1;
+    }
+
+    if (header && header[0] != '\0') {
+        size_t hlen = strlen(header);
+        if (write_all(fd, (const uint8_t *)header, hlen) != 0 ||
+            write_all(fd, (const uint8_t *)"\n", 1) != 0) {
+            close(fd);
+            return 1;
+        }
     }
 
     uint8_t buf[CHUNK_MAX];
@@ -197,14 +206,12 @@ static int cmd_stream(const char *tty) {
         if (cmd == 'A') {
             close(fd);
             return 2;
-        } else if (cmd == 'R') {
-            if (have_last) {
-                if (send_chunk(fd, buf, last_len, last_crc) != 0) {
-                    close(fd);
-                    return 1;
-                }
+        } else if (cmd == 'R' && have_last) {
+            if (send_chunk(fd, buf, last_len, last_crc) != 0) {
+                close(fd);
+                return 1;
             }
-        } else if (cmd == 'N') {
+        } else if (cmd == 'N' || (cmd == 'R' && !have_last)) {
             size_t got = 0;
             while (got < CHUNK_MAX) {
                 ssize_t in = read(STDIN_FILENO, buf + got, CHUNK_MAX - got);
@@ -259,7 +266,7 @@ int main(int argc, char **argv) {
         return cmd_getline(argv[2]);
     }
     if (strcmp(argv[1], "stream") == 0 && argc >= 3) {
-        return cmd_stream(argv[2]);
+        return cmd_stream(argv[2], argc >= 4 ? argv[3] : NULL);
     }
     if (strcmp(argv[1], "reboot") == 0) {
         return cmd_reboot(argc >= 3 ? argv[2] : "system");

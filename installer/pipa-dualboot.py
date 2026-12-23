@@ -70,19 +70,121 @@ COMMON_TIMEZONES = [
     "UTC",
     "Asia/Dhaka",
     "Asia/Kolkata",
+    "Asia/Karachi",
     "Asia/Shanghai",
     "Asia/Tokyo",
+    "Asia/Seoul",
     "Asia/Singapore",
+    "Asia/Bangkok",
+    "Asia/Jakarta",
     "Asia/Dubai",
+    "Asia/Riyadh",
     "Europe/London",
     "Europe/Berlin",
     "Europe/Paris",
+    "Europe/Istanbul",
+    "Europe/Moscow",
     "America/New_York",
     "America/Chicago",
     "America/Denver",
     "America/Los_Angeles",
+    "America/Toronto",
+    "America/Sao_Paulo",
     "Australia/Sydney",
+    "Pacific/Auckland",
 ]
+
+WINDOWS_TZ_TO_IANA = {
+    "Dateline Standard Time": "Etc/GMT+12",
+    "UTC-11": "Etc/GMT+11",
+    "Hawaiian Standard Time": "Pacific/Honolulu",
+    "Alaskan Standard Time": "America/Anchorage",
+    "Pacific Standard Time": "America/Los_Angeles",
+    "Mountain Standard Time": "America/Denver",
+    "US Mountain Standard Time": "America/Phoenix",
+    "Central Standard Time": "America/Chicago",
+    "Central America Standard Time": "America/Guatemala",
+    "Eastern Standard Time": "America/New_York",
+    "SA Pacific Standard Time": "America/Bogota",
+    "Atlantic Standard Time": "America/Halifax",
+    "Newfoundland Standard Time": "America/St_Johns",
+    "E. South America Standard Time": "America/Sao_Paulo",
+    "Argentina Standard Time": "America/Buenos_Aires",
+    "UTC": "UTC",
+    "GMT Standard Time": "Europe/London",
+    "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "W. Europe Standard Time": "Europe/Berlin",
+    "Central Europe Standard Time": "Europe/Budapest",
+    "Romance Standard Time": "Europe/Paris",
+    "Central European Standard Time": "Europe/Warsaw",
+    "GTB Standard Time": "Europe/Bucharest",
+    "E. Europe Standard Time": "Europe/Chisinau",
+    "South Africa Standard Time": "Africa/Johannesburg",
+    "Egypt Standard Time": "Africa/Cairo",
+    "FLE Standard Time": "Europe/Kiev",
+    "Turkey Standard Time": "Europe/Istanbul",
+    "Israel Standard Time": "Asia/Jerusalem",
+    "Arabic Standard Time": "Asia/Baghdad",
+    "Arab Standard Time": "Asia/Riyadh",
+    "Russian Standard Time": "Europe/Moscow",
+    "Iran Standard Time": "Asia/Tehran",
+    "Arabian Standard Time": "Asia/Dubai",
+    "Caucasus Standard Time": "Asia/Yerevan",
+    "Afghanistan Standard Time": "Asia/Kabul",
+    "Pakistan Standard Time": "Asia/Karachi",
+    "West Asia Standard Time": "Asia/Tashkent",
+    "India Standard Time": "Asia/Kolkata",
+    "Sri Lanka Standard Time": "Asia/Colombo",
+    "Nepal Standard Time": "Asia/Kathmandu",
+    "Bangladesh Standard Time": "Asia/Dhaka",
+    "Central Asia Standard Time": "Asia/Almaty",
+    "Myanmar Standard Time": "Asia/Yangon",
+    "SE Asia Standard Time": "Asia/Bangkok",
+    "China Standard Time": "Asia/Shanghai",
+    "Singapore Standard Time": "Asia/Singapore",
+    "Taipei Standard Time": "Asia/Taipei",
+    "W. Australia Standard Time": "Australia/Perth",
+    "Tokyo Standard Time": "Asia/Tokyo",
+    "Korea Standard Time": "Asia/Seoul",
+    "Cen. Australia Standard Time": "Australia/Adelaide",
+    "AUS Eastern Standard Time": "Australia/Sydney",
+    "E. Australia Standard Time": "Australia/Brisbane",
+    "New Zealand Standard Time": "Pacific/Auckland",
+}
+
+
+def detect_pc_iana_timezone() -> str:
+    """Detect the current PC's IANA timezone (e.g. 'Asia/Dhaka') using stdlib only."""
+    try:
+        sysname = platform.system()
+        if sysname == "Windows":
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation",
+            ) as k:
+                tz_key, _ = winreg.QueryValueEx(k, "TimeZoneKeyName")
+                tz_key = str(tz_key).strip()
+                if tz_key in WINDOWS_TZ_TO_IANA:
+                    return WINDOWS_TZ_TO_IANA[tz_key]
+        else:
+            env_tz = os.environ.get("TZ", "").strip()
+            if "/" in env_tz and not env_tz.startswith(":"):
+                return env_tz
+            lt = Path("/etc/localtime")
+            if lt.is_symlink():
+                target = str(lt.resolve())
+                if "/zoneinfo/" in target:
+                    return target.split("/zoneinfo/", 1)[1]
+            tzf = Path("/etc/timezone")
+            if tzf.is_file():
+                cand = tzf.read_text(encoding="utf-8", errors="ignore").strip()
+                if cand:
+                    return cand
+    except Exception:
+        pass
+    return "UTC"
 
 
 # ============================================================================
@@ -1232,14 +1334,35 @@ class ToolRunner:
             "Tablet not detected in Fastboot mode. Hold Volume Down + Power until FASTBOOT appears."
         )
 
-    def fastboot_boot_ram(self, boot_img: Path) -> None:
+    def fastboot_boot_ram(self, boot_img: Path, allow_erase_dtbo_b: bool = False) -> None:
         assert self.fastboot
-        self.verify_pipa_fastboot()
+        slot = self.verify_pipa_fastboot()
+        if slot and slot.lower() != "b":
+            self.log("INFO", f"Active slot is '{slot}'; switching temporarily to Slot B for mainline fastboot boot (Slot A Android stays untouched)...")
+            self.fastboot_set_active("b")
         self.log("INFO", f"Booting RAM-only image: {boot_img.name} (does not modify flash)...")
         res = self._run([self.fastboot, "boot", str(boot_img)], timeout=60)
         if res.returncode != 0:
             raise RuntimeError(f"fastboot boot failed: {res.stderr.strip() or res.stdout.strip()}")
         self.log("OK", "Installer image booted into RAM. Waiting for USB serial...")
+
+        # Wait up to 11s: exit immediately if VID_0525 serial appears, or retry with erase dtbo_b
+        # ONLY if tablet truly bounced back into working fastboot after >= 6s.
+        if allow_erase_dtbo_b:
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 11.0:
+                if discover_serial_ports(include_generic_usb=False):
+                    return
+                if (time.monotonic() - t0) >= 6.0 and self.fastboot_devices():
+                    if self.fastboot_getvar("product"):
+                        self.log("WARN", "Stock dtbo_b prevented mainline kernel boot; erasing dtbo_b (Slot B only) and retrying RAM boot...")
+                        self.fastboot_erase("dtbo_b")
+                        self.fastboot_set_active("b")
+                        res2 = self._run([self.fastboot, "boot", str(boot_img)], timeout=60)
+                        if res2.returncode != 0:
+                            raise RuntimeError(f"fastboot boot retry failed: {res2.stderr.strip() or res2.stdout.strip()}")
+                        return
+                time.sleep(0.8)
 
     def wait_for_agent(self, preferred_port: Optional[str] = None, timeout: int = 45) -> str:
         deadline = time.monotonic() + timeout
@@ -1453,7 +1576,7 @@ class DualBootOrchestrator:
             )
 
         self.progress(50, "Booting RAM-only pipa-installer-boot.img...")
-        self.tools.fastboot_boot_ram(installer_boot_img)
+        self.tools.fastboot_boot_ram(installer_boot_img, allow_erase_dtbo_b=True)
         self.progress(75, "Waiting for USB serial handshake...")
         port = self.tools.wait_for_agent(preferred_port=preferred_port, timeout=45)
         with PipaAgentClient(port, self.log) as cli:
@@ -1497,11 +1620,15 @@ class DualBootOrchestrator:
     def restore_android_slot_a(self) -> None:
         self.tools.ensure_platform_tools()
         # If currently in installer agent, ask it to reboot to bootloader first
-        if self.agent_port:
+        ports_to_try = [self.agent_port] if self.agent_port else discover_serial_ports(include_generic_usb=False)
+        for p in ports_to_try:
+            if not p:
+                continue
             try:
-                with PipaAgentClient(self.agent_port, self.log) as cli:
+                with PipaAgentClient(p, self.log) as cli:
                     cli.reboot("bootloader")
                 self.agent_port = None
+                break
             except Exception:
                 pass
         if not self.tools.fastboot_devices() and self.tools.adb_devices():
@@ -1768,11 +1895,12 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.confirm_repart_var = tk.StringVar(value="")
 
             # Account state
+            self.detected_tz = detect_pc_iana_timezone()
             self.user_var = tk.StringVar(value="user")
             self.pass_var = tk.StringVar(value="147147")
             self.root_pass_var = tk.StringVar(value="fedora")
             self.host_var = tk.StringVar(value="pipa-fedora")
-            self.tz_var = tk.StringVar(value="UTC")
+            self.tz_var = tk.StringVar(value=self.detected_tz)
             self.autologin_var = tk.BooleanVar(value=False)
             self.wifi_ssid_var = tk.StringVar(value="")
             self.wifi_pass_var = tk.StringVar(value="")
@@ -2744,8 +2872,13 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.e_pass = _field(1, 0, "User Password", self.pass_var, secret=True)
             self.e_rpass = _field(1, 2, "Root Password", self.root_pass_var, secret=True)
 
-            tk.Label(grid, text="Timezone", bg=CARD_BG, fg=TEXT_SEC, font=FONT_SMALL).grid(row=2, column=0, sticky="w", padx=(0, 8), pady=7)
-            ttk.Combobox(grid, textvariable=self.tz_var, values=COMMON_TIMEZONES).grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=7)
+            tz_lbl_row = tk.Frame(grid, bg=CARD_BG)
+            tz_lbl_row.grid(row=2, column=0, sticky="w", padx=(0, 8), pady=7)
+            tk.Label(tz_lbl_row, text="Timezone", bg=CARD_BG, fg=TEXT_SEC, font=FONT_SMALL).pack(side="left")
+            if self.detected_tz and self.detected_tz != "UTC":
+                self._pill(tz_lbl_row, "AUTO", SUCCESS, SUCCESS_BG).pack(side="left", padx=(6, 0))
+            tz_list = [self.detected_tz] + [z for z in COMMON_TIMEZONES if z != self.detected_tz]
+            ttk.Combobox(grid, textvariable=self.tz_var, values=tz_list).grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=7)
 
             ttk.Checkbutton(grid, text="Enable GNOME Auto-Login", variable=self.autologin_var).grid(row=2, column=2, columnspan=2, sticky="w", pady=7)
 
@@ -3170,7 +3303,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--password", default="147147", help="Fedora login password")
     p.add_argument("--root-password", default="fedora", help="Fedora root password")
     p.add_argument("--hostname", default="pipa-fedora", help="Fedora hostname")
-    p.add_argument("--timezone", default="UTC", help="Fedora IANA timezone")
+    p.add_argument("--timezone", default=detect_pc_iana_timezone(), help="Fedora IANA timezone (default: PC timezone)")
     p.add_argument("--autologin", action="store_true", help="Enable GNOME automatic login")
     p.add_argument("--wifi-ssid", default="", help="Optional Wi-Fi SSID for first boot")
     p.add_argument("--wifi-pass", default="", help="Optional Wi-Fi password")

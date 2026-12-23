@@ -179,6 +179,12 @@ class TestPipaDualBootInstaller(unittest.TestCase):
             self.assertIsInstance(snap, mod.DeviceSnapshot)
             self.assertIn(snap.mode, ("none", "adb", "adb_unauth", "adb_offline", "fastboot", "installer", "wrong_device", "driver_issue"))
 
+    def test_timezone_autodetect(self):
+        self.assertEqual(mod.WINDOWS_TZ_TO_IANA["Bangladesh Standard Time"], "Asia/Dhaka")
+        tz = mod.detect_pc_iana_timezone()
+        self.assertIsInstance(tz, str)
+        self.assertTrue(len(tz) >= 3)
+
     def test_cli_dry_run_exits_zero(self):
         rc = mod.main([
             "--dry-run",

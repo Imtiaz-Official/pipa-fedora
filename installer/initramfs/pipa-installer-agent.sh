@@ -63,6 +63,9 @@ if [ ! -c "$TTY_USB" ]; then
 fi
 
 pipa_io raw "$TTY_USB"
+# Keep /dev/ttyGS0 open on FD 3 across commands so kernel u_serial never discards
+# incoming PC bytes between command responses.
+exec 3<>"$TTY_USB"
 screen "[OK] USB serial /dev/ttyGS0 ready. Waiting for PC wizard..."
 
 # Dynamically resolve any partition across all UFS LUNs (sda..sdf) via sysfs uevent
@@ -187,8 +190,7 @@ handle_backup() {
     fi
     raw_sha="$(sha256sum "$src" | awk '{print $1}')"
 
-    usb_send "STREAM_BEGIN ${what} ${raw_bytes} ${raw_sha} gzip"
-    if gzip -1 -c "$src" | pipa_io stream "$TTY_USB"; then
+    if gzip -1 -c "$src" | pipa_io stream "$TTY_USB" "STREAM_BEGIN ${what} ${raw_bytes} ${raw_sha} gzip"; then
         screen "[OK] BACKUP ${what} complete (${raw_bytes} bytes)"
     else
         screen "[ERR] BACKUP ${what} stream failed"
