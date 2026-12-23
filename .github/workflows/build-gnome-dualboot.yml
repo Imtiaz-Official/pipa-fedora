@@ -38,7 +38,7 @@ jobs:
             -v "$(pwd)/local-rpms:/out" \
             fedora:45 bash -c '
               set -euo pipefail
-              dnf install -y rpm-build dnf5-plugins kmod bash coreutils tar git-core which \
+              dnf install -y rpm-build dnf5-plugins bzip2 kmod bash coreutils tar git-core which \
                 bzip2 xz findutils m4 perl-interpreter perl-Carp perl-devel perl-generators \
                 make diffutils gawk zstd gcc binutils redhat-rpm-config hmaccalc bison flex \
                 gcc-c++ net-tools hostname bc elfutils-devel dwarves python3 python3-devel \
@@ -129,8 +129,50 @@ jobs:
           name: dualboot-apk
           path: PipaDualBootSwitcher.apk
 
+  build-libcamera:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout Imtiaz-Official/pipa-fedora-packages
+        uses: actions/checkout@v6
+        with:
+          repository: Imtiaz-Official/pipa-fedora-packages
+          path: pkg
+
+      - name: Checkout Fedora libcamera f45 spec and libcamera v0.7.2 source
+        run: |
+          git clone --depth=1 -b f45 https://src.fedoraproject.org/rpms/libcamera.git rpmspec
+          git clone --depth=1 -b v0.7.2 https://github.com/libcamera-org/libcamera.git libcamera-v0.7.2
+          mkdir -p sources out
+          tar --exclude=.git -cjf sources/libcamera-v0.7.2.tar.bz2 libcamera-v0.7.2
+          cp rpmspec/* sources/
+          cp pkg/libcamera/*.patch sources/
+          sed -i 's/^Release:.*/Release: 7.pipa%{?dist}/' sources/libcamera.spec
+          sed -i '/^Patch02:/a Patch03: 0003-libipa-Add-OV13B10-and-Hi846-camera-sensor-helpers.patch\nPatch04: 0004-libcamera-sensor-Add-OV13B10-sensor-properties.patch' sources/libcamera.spec
+
+      - name: Build patched libcamera RPMs natively on ARM64
+        run: |
+          docker run --rm \
+            -v "$(pwd)/sources:/sources" \
+            -v "$(pwd)/out:/out" \
+            fedora:45 bash -c '
+              set -euo pipefail
+              dnf install -y rpm-build dnf5-plugins bzip2
+              dnf builddep -y /sources/libcamera.spec
+              rpmbuild -bb \
+                --define "_sourcedir /sources" \
+                --define "_rpmdir /tmp/rpms" \
+                /sources/libcamera.spec
+              cp -v /tmp/rpms/aarch64/libcamera-0*.rpm /tmp/rpms/aarch64/libcamera-ipa-*.rpm /tmp/rpms/aarch64/libcamera-gstreamer-*.rpm /tmp/rpms/aarch64/libcamera-tools-*.rpm /out/
+            '
+
+      - name: Upload libcamera RPMs artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: libcamera-rpms
+          path: out/*.rpm
+
   build-gnome-image:
-    needs: [build-kernel]
+    needs: [build-kernel, build-libcamera]
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v6
@@ -139,6 +181,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: local-rpms
+          path: local-rpms
+
+      - name: Download patched libcamera RPMs
+        uses: actions/download-artifact@v8
+        with:
+          name: libcamera-rpms
           path: local-rpms
 
       - name: Build builder container
@@ -170,7 +218,7 @@ jobs:
           path: release-files/*
 
   release:
-    needs: [build-kernel, build-uboot, build-dualboot-apk, build-gnome-image]
+    needs: [build-kernel, build-libcamera, build-uboot, build-dualboot-apk, build-gnome-image]
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
@@ -193,7 +241,7 @@ jobs:
           draft: false
           body: |
             Automated ARM64 CI build for Xiaomi Pad 6 (`pipa`):
-            - **Fedora 45 GNOME** (`boot-gnome.img` + `pipa-fedora-45-gnome*.zip*`) with `libcamera` + `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM `/var/lib/gdm` rotation permissions, and safe **Reboot to Android** launcher.
+            - **Fedora 45 GNOME** (`boot-gnome.img` + `pipa-fedora-45-gnome*.zip*`) with patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` SoftISP helpers), `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM `/var/lib/gdm` rotation permissions, and safe **Reboot to Android** launcher.
             - **Patched `kernel-pipa 7.1.7-2.pipa.fc45`** (`CONFIG_VIDEO_OV13B10=m` + V4L2 selection API, `hi846` reset sequencing fix, `nanosic-hex.patch`, 9.5V PPS `sc8551` fast-charging DTOs).
             - **`PipaDualBootSwitcher.apk`** (`io.pipa.dualboot` — Magisk A/B switcher + partition safety checks + Boot/DTBO backup + Quick Settings tile).
             - **`u-boot-pipa.img`** (mainline U-Boot for `qcom/sm8250-xiaomi-pipa`, testable with `fastboot boot u-boot-pipa.img`).
