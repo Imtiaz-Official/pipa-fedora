@@ -92,14 +92,20 @@ Full guides: **[DUALBOOT.md](./DUALBOOT.md)** · **[INSTALL.md](./INSTALL.md)** 
 
 ---
 
-### Credits
+### Maintainer & Credits
 
-| Maintainer / Upstream | Contribution |
+#### **[Imtiaz-Official](https://github.com/Imtiaz-Official)** — Fork Maintainer & Feature Development
+- **Android <-> Fedora Dual-Boot Suite (`PipaDualBootSwitcher.apk` & `DUALBOOT.md`):** Built the full Xiaomi Pad 6 dual-boot workflow on top of `BootControl` (`boot_a`/`dtbo_a` backup, Quick Settings tile, live UFS **Partition Size Calculator** with `repartition_twrp.sh` export, **First-Boot Account/Wi-Fi Provisioner** via `pipa-firstboot.service` & Android-compatible ext4 formatting, **In-App Slot B Flasher**, and GNOME **Reboot to Android** launcher).
+- **Mainline U-Boot Integration (`u-boot-pipa.img`):** Added the SM8250 `pipa` U-Boot build pipeline to CI, resolved the blank boot hang (`CONFIG_TEXT_BASE=0x80000000`), and hardware-verified UFS LUNs + simple-framebuffer `vidconsole` + Volume-button `bootmenu`.
+- **Fedora 45 GNOME & Hardware Fixes:** Ported GNOME desktop & CI releases to Fedora 45 (`ubuntu-24.04-arm`, unsplit archives), enabled rear `ov13b10` & fixed front `hi846` cameras (`kernel-pipa` + `libcamera v0.7.2` SoftISP + `cma=384M`), fixed Wayland OSK (`ibus`/`ibus-gtk4`), fixed GDM rotation/scaling permissions, and fixed accelerometer auto-rotation (`82-pipa-ssc-accel.rules` + `/mnt/vendor/persist/sensors/` seeding).
+
+#### Upstream Projects & Foundations
+| Project / Author | Role |
 | :--- | :--- |
-| **[Imtiaz-Official](https://github.com/Imtiaz-Official)** | Fedora 45 GNOME fork & ARM64 CI, camera `cma=384M` & SoftISP, `ibus` OSK & `ssc-accel` auto-rotation fixes, SM8250 U-Boot `TEXT_BASE` fix, `pipa-firstboot`, and `PipaDualBootSwitcher` |
-| **[rr1111](https://github.com/rr1111/pipa-fedora-builder-43)** | Upstream Fedora 43 base fork, `kernel-pipa`, `pipa-sound-conf`, [Pipa Linux Wiki](https://rr1111.github.io/pipa-linux-wiki) |
-| **[timoxa0](https://github.com/timoxa0/pipa-fedora-builder)** & **[nik012003](https://github.com/nik012003/nabu-fedora-builder)** | Original `pipa` / `nabu` Fedora image builder |
+| **[rr1111](https://github.com/rr1111/pipa-fedora-builder-43)** | Base Fedora builder fork, `kernel-pipa`, `pipa-sound-conf`, and [Pipa Linux Wiki](https://rr1111.github.io/pipa-linux-wiki) |
+| **[timoxa0](https://github.com/timoxa0/pipa-fedora-builder)** & **[nik012003](https://github.com/nik012003/nabu-fedora-builder)** | Original `pipa` / `nabu` Fedora image builder scripts |
 | **[capntrips](https://github.com/capntrips/BootControl)** | Upstream `BootControl` HAL base for the Android switcher app |
-| **[Pocketblue](https://github.com/pocketblue)** & **[pipa-mainline](https://github.com/pipa-mainline/linux)** | COPR sensor/audio packages (`libssc`, `hexagonrpc`, `qbootctl`, `bootmac`) & mainline `pipa` kernel (`adomerle`, `V1p0ll`, `Lukapanio`, `domin746826`, et al.) |
+| **[Das U-Boot](https://source.denx.de/u-boot/u-boot)** & **[pipa-mainline](https://github.com/pipa-mainline/linux)** | Upstream U-Boot & mainline `pipa` kernel port (`adomerle`, `V1p0ll`, `Lukapanio`, `domin746826`, et al.) |
+| **[Pocketblue](https://github.com/pocketblue)** | COPR sensor/audio packages (`libssc`, `hexagonrpc`, `qbootctl`, `bootmac`, UCM profiles) |
 
 <sub>Independent community project — not affiliated with Fedora Linux, Red Hat, Qualcomm, or Xiaomi.</sub>
