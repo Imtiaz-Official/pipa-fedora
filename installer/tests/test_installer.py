@@ -108,6 +108,8 @@ class TestPipaDualBootInstaller(unittest.TestCase):
     def test_product_guard_aborts_on_wrong_device(self):
         mod.assert_product_is_pipa("pipa")
         mod.assert_product_is_pipa(" PIPA ")
+        mod.assert_product_is_pipa("pipa_global")
+        mod.assert_product_is_pipa("pipa_in")
         with self.assertRaises(RuntimeError):
             mod.assert_product_is_pipa("nabu")
         with self.assertRaises(RuntimeError):

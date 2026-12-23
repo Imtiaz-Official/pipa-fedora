@@ -396,9 +396,13 @@ def build_firstboot_env(cfg: FirstBootConfig) -> str:
     return "\n".join(lines) + "\n"
 
 
+def is_pipa_identifier(val: str) -> bool:
+    v = (val or "").strip().lower()
+    return v == "pipa" or v.startswith("pipa_")
+
+
 def assert_product_is_pipa(product_str: str) -> None:
-    prod = (product_str or "").strip().lower()
-    if prod != "pipa":
+    if not is_pipa_identifier(product_str):
         raise RuntimeError(
             f"SAFETY ABORT: Connected device reports product='{product_str}', expected 'pipa' "
             "(Xiaomi Pad 6). Refusing to touch a different device!"
@@ -1082,7 +1086,7 @@ class ToolRunner:
                 parts = stripped.split()
                 if len(parts) < 2:
                     continue
-                info: Dict[str, str] = {"serial": parts[0], "state": parts[1], "product": "", "model": ""}
+                info: Dict[str, str] = {"serial": parts[0], "state": parts[1], "product": "", "model": "", "device": ""}
                 for tok in parts[2:]:
                     if ":" in tok:
                         k, v = tok.split(":", 1)
@@ -1118,7 +1122,7 @@ class ToolRunner:
                     fb_cache[ser] = (prod, slot)
             snap.fastboot_product = prod
             snap.fastboot_slot = slot
-            if prod and prod.strip().lower() != "pipa":
+            if prod and not is_pipa_identifier(prod):
                 snap.mode = "wrong_device"
                 snap.headline = f"Wrong Device ({prod})"
                 snap.detail = f"Fastboot {ser} · product={prod} (expected pipa)"
@@ -1143,22 +1147,23 @@ class ToolRunner:
             ser = d["serial"]
             st = d["state"]
             prod = d.get("product", "")
+            dev = d.get("device", "")
             model = d.get("model", "")
             snap.adb_serial = ser
             snap.adb_state = st
-            snap.adb_product = prod
+            snap.adb_product = dev or prod
             snap.adb_model = model
             if st == "device":
-                if prod and prod.lower() != "pipa":
+                if (dev or prod) and not (is_pipa_identifier(dev) or is_pipa_identifier(prod)):
                     snap.mode = "wrong_device"
-                    snap.headline = f"Wrong ADB Device ({prod})"
+                    snap.headline = f"Wrong ADB Device ({dev or prod})"
                     snap.detail = f"{model or ser} (expected pipa)"
                     snap.hint = "Disconnect other Android phones/tablets so only Xiaomi Pad 6 is attached."
                 else:
                     snap.mode = "adb"
-                    snap.headline = f"Android ADB · Xiaomi Pad 6 ({ser})"
-                    snap.detail = f"model={model or 'pipa'} · Ready to auto-reboot to Fastboot"
-                    snap.hint = "Connected! Clicking Probe or Flash will reboot cleanly into Fastboot."
+                    snap.headline = f"Android ADB · Pad 6 ({ser})"
+                    snap.detail = f"{model or 'Xiaomi Pad 6'} ({prod or dev or 'pipa'})"
+                    snap.hint = "Connected! Ready to reboot to Fastboot or install PipaDualBootSwitcher.apk."
             elif st == "unauthorized":
                 snap.mode = "adb_unauth"
                 snap.headline = "ADB Unauthorized"
@@ -1918,7 +1923,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             tk.Frame(sidebar, bg=SIDEBAR_BG).pack(fill="both", expand=True)
 
             # Sidebar Live Telemetry Card
-            dev_box = tk.Frame(sidebar, bg=CARD_BG, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
+            dev_box = tk.Frame(sidebar, bg=CARD_BG, padx=12, pady=12, highlightbackground=BORDER, highlightthickness=1)
             dev_box.pack(fill="x", padx=12, pady=(0, 12))
             dev_hdr = tk.Frame(dev_box, bg=CARD_BG)
             dev_hdr.pack(fill="x")
@@ -1926,19 +1931,26 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.sb_live_dot = tk.Label(dev_hdr, text="● AUTO", bg=CARD_BG, fg=SUCCESS, font=FONT_XS_BOLD)
             self.sb_live_dot.pack(side="right")
 
-            self.sb_headline = tk.Label(dev_box, text="Scanning USB...", bg=CARD_BG, fg=WARN, font=FONT_BOLD, wraplength=200, justify="left", anchor="w")
+            self.sb_headline = tk.Label(dev_box, text="Scanning USB...", bg=CARD_BG, fg=WARN, font=FONT_BOLD, wraplength=184, justify="left", anchor="w")
             self.sb_headline.pack(fill="x", pady=(6, 2))
-            self.sb_detail = tk.Label(dev_box, text="Checking ADB, Fastboot & USB Serial", bg=CARD_BG, fg=MUTED, font=FONT_XS, wraplength=200, justify="left", anchor="w")
+            self.sb_detail = tk.Label(dev_box, text="Checking ADB, Fastboot & USB Serial", bg=CARD_BG, fg=MUTED, font=FONT_XS, wraplength=184, justify="left", anchor="w")
             self.sb_detail.pack(fill="x", pady=(0, 10))
 
+            scan_wrap = tk.Frame(dev_box, bg=CARD_ALT, highlightbackground=BORDER_LIGHT, highlightthickness=1)
+            scan_wrap.pack(fill="x", pady=(0, 7))
             tk.Button(
-                dev_box, text="↻  Scan Tablet Now", bg=CARD_ALT, fg=TEXT, activebackground="#23324D",
-                activeforeground=TEXT, relief="flat", pady=5, font=FONT_SMALL, cursor="hand2",
+                scan_wrap, text="Scan Tablet", bg=CARD_ALT, fg=TEXT, activebackground="#23324D",
+                activeforeground=TEXT, relief="flat", bd=0, padx=10, pady=6,
+                font=FONT_SMALL, cursor="hand2",
                 command=lambda: self.refresh_device_status(manual=True)
-            ).pack(fill="x", pady=(0, 6))
+            ).pack(fill="x")
+
+            restore_wrap = tk.Frame(dev_box, bg=WARN_BG, highlightbackground="#784C0C", highlightthickness=1)
+            restore_wrap.pack(fill="x")
             tk.Button(
-                dev_box, text="⟲  Restore Android (Slot A)", bg=WARN_BG, fg=WARN, activebackground="#4F3308",
-                activeforeground=WARN, relief="flat", pady=5, font=FONT_SMALL, cursor="hand2",
+                restore_wrap, text="Restore Android (Slot A)", bg=WARN_BG, fg=WARN, activebackground="#4F3308",
+                activeforeground=WARN, relief="flat", bd=0, padx=10, pady=6,
+                font=FONT_SMALL, cursor="hand2",
                 command=self.on_restore_android
             ).pack(fill="x")
 
