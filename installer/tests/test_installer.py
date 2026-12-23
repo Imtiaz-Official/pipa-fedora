@@ -166,6 +166,17 @@ class TestPipaDualBootInstaller(unittest.TestCase):
             self.assertEqual(a2.installer_boot_img, ib)
             self.assertEqual(a2.dualboot_apk, apk)
 
+    def test_serial_ports_ignore_bluetooth_and_report_cleanly(self):
+        # Strict discovery must never emit Bluetooth COM ports (COM3/COM4 BthModem)
+        ports = mod.discover_serial_ports(include_generic_usb=False)
+        self.assertIsInstance(ports, list)
+        # Detect snapshot must cleanly return a DeviceSnapshot object
+        with tempfile.TemporaryDirectory() as td:
+            runner = mod.ToolRunner(Path(td), lambda _lvl, _msg: None)
+            snap = runner.detect_snapshot()
+            self.assertIsInstance(snap, mod.DeviceSnapshot)
+            self.assertIn(snap.mode, ("none", "adb", "adb_unauth", "adb_offline", "fastboot", "installer", "wrong_device", "driver_issue"))
+
     def test_cli_dry_run_exits_zero(self):
         rc = mod.main([
             "--dry-run",

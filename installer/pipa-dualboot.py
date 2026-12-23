@@ -185,6 +185,23 @@ class LocalReleaseAssets:
     dualboot_apk: Optional[Path] = None
 
 
+@dataclasses.dataclass
+class DeviceSnapshot:
+    mode: str = "none"  # none | adb | adb_unauth | adb_offline | fastboot | installer | wrong_device | driver_issue
+    adb_serial: str = ""
+    adb_state: str = "none"  # none | device | unauthorized | offline | recovery
+    adb_product: str = ""
+    adb_model: str = ""
+    fastboot_serial: str = ""
+    fastboot_product: str = ""
+    fastboot_slot: str = ""
+    serial_port: str = ""
+    driver_warning: str = ""
+    headline: str = "No tablet detected"
+    detail: str = "Connect Xiaomi Pad 6 via USB data cable"
+    hint: str = "Enable USB Debugging in Android, or hold Volume Down + Power for Fastboot."
+
+
 def parse_probe_lines(lines: List[str]) -> ProbeInfo:
     kv: Dict[str, str] = {}
     parts: List[PartitionEntry] = []
@@ -429,12 +446,14 @@ def discover_local_assets(
         is_primary = idx == 0 and selected_path is not None
 
         if assets.fedora_archive is None and (is_primary or selected_path is None):
-            cands = sorted(
-                list(d.glob("pipa-fedora-45-gnome-*.zip"))
-                + list(d.glob("pipa-fedora-45-gnome-*.tar.zst")),
-                key=lambda x: x.stat().st_mtime,
-                reverse=True,
-            )
+            cands = [
+                f for f in (
+                    list(d.glob("pipa-fedora-*.zip"))
+                    + list(d.glob("pipa-fedora-*.tar.zst"))
+                )
+                if "installer" not in f.name.lower()
+            ]
+            cands.sort(key=lambda x: x.stat().st_mtime, reverse=True)
             if cands:
                 assets.fedora_archive = cands[0]
 
@@ -670,42 +689,149 @@ class SerialTransport:
             pass
 
 
-def discover_serial_ports() -> List[str]:
-    """Return candidate USB serial ports, prioritizing Linux g_serial (VID_0525&PID_A4A7)."""
+def _winreg_usb_gadget_com_ports() -> Tuple[List[str], List[str]]:
+    """
+    Fast sub-millisecond Windows Registry lookup for serial ports.
+    Returns (verified_gadget_ports, generic_usb_ports).
+    Strictly excludes Bluetooth modems (BthModem) and virtual/motherboard COM ports
+    from verified USB gadget ports so unconnected laptops never show false positives.
+    """
+    gadget_ports: List[str] = []
+    generic_usb_ports: List[str] = []
+    try:
+        import winreg
+
+        # 1. Check USB\VID_0525 (Linux USB Serial Gadget used by pipa-installer-boot.img)
+        enum_root = r"SYSTEM\CurrentControlSet\Enum\USB"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, enum_root) as usb_key:
+            idx = 0
+            while True:
+                try:
+                    dev_id = winreg.EnumKey(usb_key, idx)
+                    idx += 1
+                except OSError:
+                    break
+                up = dev_id.upper()
+                if "VID_0525" not in up:
+                    continue
+                with winreg.OpenKey(usb_key, dev_id) as vid_key:
+                    j = 0
+                    while True:
+                        try:
+                            inst_id = winreg.EnumKey(vid_key, j)
+                            j += 1
+                        except OSError:
+                            break
+                        try:
+                            with winreg.OpenKey(vid_key, f"{inst_id}\\Device Parameters") as dp:
+                                port_name, _ = winreg.QueryValueEx(dp, "PortName")
+                                if isinstance(port_name, str) and port_name.upper().startswith("COM"):
+                                    # Confirm this COM port is currently active in SERIALCOMM!
+                                    if port_name not in gadget_ports:
+                                        gadget_ports.append(port_name)
+                        except OSError:
+                            pass
+
+        # 2. Cross-check active ports in HARDWARE\DEVICEMAP\SERIALCOMM
+        active_usbser: List[str] = []
+        active_all: set[str] = set()
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as sc:
+                k = 0
+                while True:
+                    try:
+                        dev_name, port_val, _ = winreg.EnumValue(sc, k)
+                        k += 1
+                    except OSError:
+                        break
+                    if not isinstance(port_val, str):
+                        continue
+                    active_all.add(port_val)
+                    dlow = str(dev_name).lower()
+                    # Ignore Bluetooth modems (\Device\BthModem*) completely!
+                    if "bthmodem" in dlow:
+                        continue
+                    if "usbser" in dlow:
+                        active_usbser.append(port_val)
+        except OSError:
+            pass
+
+        gadget_ports = [p for p in gadget_ports if p in active_all]
+        generic_usb_ports = [p for p in active_usbser if p not in gadget_ports]
+    except Exception:
+        pass
+    return gadget_ports, generic_usb_ports
+
+
+def _winreg_fastboot_driver_warning() -> str:
+    """Detect connected Android/Xiaomi Fastboot USB device missing a Windows driver."""
+    if platform.system() != "Windows":
+        return ""
+    try:
+        import winreg
+
+        enum_usb = r"SYSTEM\CurrentControlSet\Enum\USB"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, enum_usb) as usb_key:
+            idx = 0
+            while True:
+                try:
+                    dev_id = winreg.EnumKey(usb_key, idx)
+                    idx += 1
+                except OSError:
+                    break
+                up = dev_id.upper()
+                if "VID_18D1&PID_D00D" not in up and "VID_2717" not in up:
+                    continue
+                with winreg.OpenKey(usb_key, dev_id) as vid_key:
+                    j = 0
+                    while True:
+                        try:
+                            inst_id = winreg.EnumKey(vid_key, j)
+                            j += 1
+                        except OSError:
+                            break
+                        try:
+                            with winreg.OpenKey(vid_key, inst_id) as ik:
+                                cfg, _ = winreg.QueryValueEx(ik, "ConfigFlags")
+                                service = ""
+                                try:
+                                    service, _ = winreg.QueryValueEx(ik, "Service")
+                                except OSError:
+                                    pass
+                                if cfg & 0x40 or (not service and "PID_D00D" in up):
+                                    return "Fastboot USB driver missing (check Windows Update -> Optional Updates)"
+                        except OSError:
+                            pass
+    except Exception:
+        pass
+    return ""
+
+
+def discover_serial_ports(include_generic_usb: bool = False) -> List[str]:
+    """
+    Return active USB serial ports for Pipa Installer (VID_0525).
+    Filters out Bluetooth SPP COM ports (BthModem) to prevent false positives.
+    """
     sysname = platform.system()
     if sysname == "Windows":
-        preferred: List[str] = []
-        others: List[str] = []
-        try:
-            cmd = [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                (
-                    "Get-CimInstance Win32_PnPEntity | "
-                    "Where-Object { $_.Name -match '\\(COM\\d+\\)' } | "
-                    "ForEach-Object { \"$($_.PNPDeviceID)|$($_.Name)\" }"
-                ),
-            ]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
-            for line in res.stdout.splitlines():
-                m = re.search(r"\((COM\d+)\)", line)
-                if not m:
-                    continue
-                port = m.group(1)
-                if "VID_0525" in line.upper() and ("PID_A4A7" in line.upper() or "PID_A4A6" in line.upper()):
-                    if port not in preferred:
-                        preferred.append(port)
-                else:
-                    if port not in others and port not in preferred:
-                        others.append(port)
-        except Exception:
-            pass
-        return preferred + others
+        gadget, generic = _winreg_usb_gadget_com_ports()
+        return (gadget + generic) if include_generic_usb else gadget
     elif sysname == "Darwin":
         return sorted(glob.glob("/dev/cu.usbmodem*"))
     else:
-        return sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
+        verified: List[str] = []
+        generic: List[str] = []
+        for dev in sorted(glob.glob("/dev/ttyACM*")):
+            tty_name = Path(dev).name
+            vid_file = Path(f"/sys/class/tty/{tty_name}/device/../idVendor")
+            try:
+                if vid_file.is_file() and vid_file.read_text().strip().lower() == "0525":
+                    verified.append(dev)
+                    continue
+            except Exception:
+                pass
+            generic.append(dev)
+        return (verified + generic) if include_generic_usb else (verified or generic)
 
 
 class PipaAgentClient:
@@ -882,12 +1008,21 @@ class ToolRunner:
 
     def refresh_tools(self) -> Tuple[Optional[str], Optional[str]]:
         exe = ".exe" if platform.system() == "Windows" else ""
-        local_pt = self.work_dir / "tools" / "platform-tools"
-        local_adb = local_pt / f"adb{exe}"
-        local_fb = local_pt / f"fastboot{exe}"
+        cand_dirs = [self.work_dir / "tools" / "platform-tools"]
+        if platform.system() == "Windows":
+            la = os.environ.get("LOCALAPPDATA", "")
+            if la:
+                cand_dirs.append(Path(la) / "Android" / "Sdk" / "platform-tools")
+        else:
+            cand_dirs.append(Path.home() / "Android" / "Sdk" / "platform-tools")
 
-        self.adb = str(local_adb) if local_adb.is_file() else shutil.which("adb")
-        self.fastboot = str(local_fb) if local_fb.is_file() else shutil.which("fastboot")
+        self.adb = shutil.which("adb")
+        self.fastboot = shutil.which("fastboot")
+        for d in cand_dirs:
+            if not self.adb and (d / f"adb{exe}").is_file():
+                self.adb = str(d / f"adb{exe}")
+            if not self.fastboot and (d / f"fastboot{exe}").is_file():
+                self.fastboot = str(d / f"fastboot{exe}")
         return self.adb, self.fastboot
 
     def ensure_platform_tools(
@@ -934,19 +1069,116 @@ class ToolRunner:
             creationflags=creationflags,
         )
 
-    def adb_devices(self) -> List[str]:
+    def adb_devices_detailed(self) -> List[Dict[str, str]]:
         if not self.adb:
             return []
         try:
-            res = self._run([self.adb, "devices"], timeout=10)
-            devs = []
+            res = self._run([self.adb, "devices", "-l"], timeout=6)
+            devs: List[Dict[str, str]] = []
             for line in res.stdout.splitlines()[1:]:
-                parts = line.strip().split()
-                if len(parts) >= 2 and parts[1] == "device":
-                    devs.append(parts[0])
+                stripped = line.strip()
+                if not stripped or stripped.startswith("*"):
+                    continue
+                parts = stripped.split()
+                if len(parts) < 2:
+                    continue
+                info: Dict[str, str] = {"serial": parts[0], "state": parts[1], "product": "", "model": ""}
+                for tok in parts[2:]:
+                    if ":" in tok:
+                        k, v = tok.split(":", 1)
+                        info[k] = v
+                devs.append(info)
             return devs
         except Exception:
             return []
+
+    def adb_devices(self) -> List[str]:
+        return [d["serial"] for d in self.adb_devices_detailed() if d.get("state") == "device"]
+
+    def detect_snapshot(self, fb_cache: Optional[Dict[str, Tuple[str, str]]] = None) -> DeviceSnapshot:
+        """Collect complete, fast, zero-false-positive live tablet detection snapshot."""
+        self.refresh_tools()
+        snap = DeviceSnapshot()
+        ports = discover_serial_ports(include_generic_usb=False)
+        if ports:
+            snap.serial_port = ports[0]
+
+        fb = self.fastboot_devices()
+        adb_all = self.adb_devices_detailed()
+
+        if fb:
+            ser = fb[0]
+            snap.fastboot_serial = ser
+            if fb_cache is not None and ser in fb_cache:
+                prod, slot = fb_cache[ser]
+            else:
+                prod = self.fastboot_getvar("product")
+                slot = self.fastboot_getvar("current-slot")
+                if fb_cache is not None and prod:
+                    fb_cache[ser] = (prod, slot)
+            snap.fastboot_product = prod
+            snap.fastboot_slot = slot
+            if prod and prod.strip().lower() != "pipa":
+                snap.mode = "wrong_device"
+                snap.headline = f"Wrong Device ({prod})"
+                snap.detail = f"Fastboot {ser} · product={prod} (expected pipa)"
+                snap.hint = "Disconnect non-pipa devices before proceeding."
+            else:
+                snap.mode = "fastboot"
+                slot_txt = f" · Slot {slot.upper()}" if slot else ""
+                snap.headline = f"Fastboot · Xiaomi Pad 6{slot_txt}"
+                snap.detail = f"Serial {ser} · product={prod or 'pipa'}"
+                snap.hint = "Ready! You can probe/backup or flash directly from Fastboot."
+            return snap
+
+        if snap.serial_port:
+            snap.mode = "installer"
+            snap.headline = f"Pipa Installer Active ({snap.serial_port})"
+            snap.detail = "Zero-TWRP USB Gadget (VID_0525)"
+            snap.hint = "RAM-only installer is running on your tablet and ready for probe/backup/provision."
+            return snap
+
+        if adb_all:
+            d = adb_all[0]
+            ser = d["serial"]
+            st = d["state"]
+            prod = d.get("product", "")
+            model = d.get("model", "")
+            snap.adb_serial = ser
+            snap.adb_state = st
+            snap.adb_product = prod
+            snap.adb_model = model
+            if st == "device":
+                if prod and prod.lower() != "pipa":
+                    snap.mode = "wrong_device"
+                    snap.headline = f"Wrong ADB Device ({prod})"
+                    snap.detail = f"{model or ser} (expected pipa)"
+                    snap.hint = "Disconnect other Android phones/tablets so only Xiaomi Pad 6 is attached."
+                else:
+                    snap.mode = "adb"
+                    snap.headline = f"Android ADB · Xiaomi Pad 6 ({ser})"
+                    snap.detail = f"model={model or 'pipa'} · Ready to auto-reboot to Fastboot"
+                    snap.hint = "Connected! Clicking Probe or Flash will reboot cleanly into Fastboot."
+            elif st == "unauthorized":
+                snap.mode = "adb_unauth"
+                snap.headline = "ADB Unauthorized"
+                snap.detail = f"Serial {ser} waiting for permission"
+                snap.hint = "Unlock tablet screen and tap 'Allow USB Debugging' (check Always allow)."
+            else:
+                snap.mode = "adb_offline"
+                snap.headline = f"ADB {st.capitalize()} ({ser})"
+                snap.detail = "Replug USB cable or toggle USB Debugging"
+                snap.hint = "Reconnect cable, or hold Volume Down + Power to enter Fastboot."
+            return snap
+
+        drv = _winreg_fastboot_driver_warning()
+        if drv:
+            snap.mode = "driver_issue"
+            snap.driver_warning = drv
+            snap.headline = "USB Driver Needed"
+            snap.detail = drv
+            snap.hint = "Open Windows Settings -> Windows Update -> Advanced options -> Optional updates and install Google/Xiaomi Bootloader Interface."
+        return snap
 
     def fastboot_devices(self) -> List[str]:
         if not self.fastboot:
@@ -1007,7 +1239,7 @@ class ToolRunner:
     def wait_for_agent(self, preferred_port: Optional[str] = None, timeout: int = 45) -> str:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            ports = [preferred_port] if preferred_port else discover_serial_ports()
+            ports = [preferred_port] if preferred_port else discover_serial_ports(include_generic_usb=True)
             for port in ports:
                 if not port:
                     continue
@@ -1347,8 +1579,23 @@ class DualBootOrchestrator:
 
 
 # ============================================================================
-# Modern Dark-Mode Desktop GUI (Tkinter / TTK)
+# Modern Dark-Mode Desktop GUI (Tkinter / TTK + Custom Canvas Telemetry)
 # ============================================================================
+
+def _enable_windows_dark_titlebar(win) -> None:
+    if platform.system() != "Windows":
+        return
+    try:
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        val = ctypes.c_int(1)
+        for attr in (20, 19):  # DWMWA_USE_IMMUTABLE_DARK_MODE (Win11 / Win10 1903+)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val)
+            )
+    except Exception:
+        pass
+
 
 def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot: Optional[Path] = None) -> int:
     try:
@@ -1358,74 +1605,81 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         print(f"[WARN] Tkinter GUI unavailable ({e}); falling back to CLI mode.", file=sys.stderr)
         return 1
 
-    # Dark modern palette
-    BG = "#0B1020"
-    SIDEBAR_BG = "#0F172A"
-    CARD_BG = "#131C31"
-    INPUT_BG = "#1E293B"
-    BORDER = "#27354F"
+    # Modern Obsidian / Slate Palette (Linear / Fluent Dark inspired)
+    BG = "#080C14"
+    SIDEBAR_BG = "#0D1320"
+    HEADER_BG = "#0B101B"
+    CARD_BG = "#11192A"
+    CARD_ALT = "#162035"
+    INPUT_BG = "#0A101D"
+    BORDER = "#1F2C45"
+    BORDER_LIGHT = "#2D3E5E"
     ACCENT = "#38BDF8"
+    ACCENT_BG = "#0C2D48"
     ACCENT_HOVER = "#0EA5E9"
     INDIGO = "#6366F1"
     SUCCESS = "#10B981"
+    SUCCESS_BG = "#063729"
     WARN = "#F59E0B"
+    WARN_BG = "#3A2506"
     DANGER = "#EF4444"
-    TEXT = "#F1F5F9"
-    MUTED = "#94A3B8"
-    LOG_BG = "#060A14"
+    DANGER_BG = "#3B1016"
+    TEXT = "#F8FAFC"
+    TEXT_SEC = "#CBD5E1"
+    MUTED = "#7D8CA3"
+    LOG_BG = "#05080F"
 
-    FONT_UI = ("Segoe UI" if platform.system() == "Windows" else "Helvetica", 10)
-    FONT_BOLD = (FONT_UI[0], 10, "bold")
-    FONT_H1 = (FONT_UI[0], 16, "bold")
-    FONT_H2 = (FONT_UI[0], 12, "bold")
-    FONT_SMALL = (FONT_UI[0], 9)
-    FONT_MONO = ("Consolas" if platform.system() == "Windows" else "Monospace", 9)
+    UI_FAMILY = "Segoe UI" if platform.system() == "Windows" else "Helvetica"
+    MONO_FAMILY = "Cascadia Mono" if platform.system() == "Windows" else "Monospace"
+    FONT_UI = (UI_FAMILY, 10)
+    FONT_BOLD = (UI_FAMILY, 10, "bold")
+    FONT_H1 = (UI_FAMILY, 16, "bold")
+    FONT_H2 = (UI_FAMILY, 11, "bold")
+    FONT_SMALL = (UI_FAMILY, 9)
+    FONT_XS = (UI_FAMILY, 8)
+    FONT_XS_BOLD = (UI_FAMILY, 8, "bold")
+    FONT_MONO = (MONO_FAMILY if platform.system() != "Windows" else "Consolas", 9)
 
-    root = tk.Tk()
-    root.title(f"{APP_TITLE} v{APP_VERSION}")
-    root.geometry("1040x740")
-    root.minsize(920, 660)
-    root.configure(bg=BG)
-
-    # Enable crisp DPI scaling on Windows
     if platform.system() == "Windows":
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
 
+    root = tk.Tk()
+    root.title(f"{APP_TITLE} — Xiaomi Pad 6 (pipa)")
+    root.geometry("1120x780")
+    root.minsize(980, 680)
+    root.configure(bg=BG)
+    _enable_windows_dark_titlebar(root)
+
     style = ttk.Style(root)
     style.theme_use("clam")
     style.configure(".", background=CARD_BG, foreground=TEXT, font=FONT_UI)
     style.configure("TFrame", background=BG)
     style.configure("Card.TFrame", background=CARD_BG)
-    style.configure("Sidebar.TFrame", background=SIDEBAR_BG)
     style.configure("TLabel", background=CARD_BG, foreground=TEXT, font=FONT_UI)
-    style.configure("Muted.TLabel", background=CARD_BG, foreground=MUTED, font=FONT_SMALL)
-    style.configure("H1.TLabel", background=BG, foreground=TEXT, font=FONT_H1)
-    style.configure("H2.TLabel", background=CARD_BG, foreground=TEXT, font=FONT_H2)
-    style.configure("TCheckbutton", background=CARD_BG, foreground=TEXT, font=FONT_UI)
-    style.map("TCheckbutton", background=[("active", CARD_BG)])
-    style.configure("TRadiobutton", background=CARD_BG, foreground=TEXT, font=FONT_BOLD)
-    style.map("TRadiobutton", background=[("active", CARD_BG)])
+    style.configure("TCheckbutton", background=CARD_BG, foreground=TEXT_SEC, font=FONT_UI)
+    style.map("TCheckbutton", background=[("active", CARD_BG)], foreground=[("active", TEXT)])
     style.configure(
         "Accent.TButton",
         background=ACCENT,
-        foreground="#06121F",
+        foreground="#04111D",
         font=FONT_BOLD,
-        padding=(14, 8),
+        padding=(16, 8),
         borderwidth=0,
     )
-    style.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("disabled", "#334155")])
+    style.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("disabled", "#1E293B")], foreground=[("disabled", MUTED)])
     style.configure(
         "Secondary.TButton",
-        background=INPUT_BG,
+        background=CARD_ALT,
         foreground=TEXT,
         font=FONT_UI,
-        padding=(12, 7),
-        borderwidth=0,
+        padding=(13, 7),
+        borderwidth=1,
+        bordercolor=BORDER_LIGHT,
     )
-    style.map("Secondary.TButton", background=[("active", "#334155")])
+    style.map("Secondary.TButton", background=[("active", "#23324D")])
     style.configure(
         "Danger.TButton",
         background=DANGER,
@@ -1434,7 +1688,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         padding=(14, 8),
         borderwidth=0,
     )
-    style.map("Danger.TButton", background=[("active", "#DC2626"), ("disabled", "#475569")])
+    style.map("Danger.TButton", background=[("active", "#DC2626"), ("disabled", "#334155")])
     style.configure(
         "Horizontal.TProgressbar",
         troughcolor=INPUT_BG,
@@ -1442,17 +1696,28 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         bordercolor=BORDER,
         lightcolor=ACCENT,
         darkcolor=ACCENT,
-        thickness=10,
+        thickness=8,
     )
     style.configure(
         "TCombobox",
         fieldbackground=INPUT_BG,
-        background=INPUT_BG,
+        background=CARD_ALT,
         foreground=TEXT,
+        selectbackground=ACCENT_BG,
+        selectforeground=TEXT,
         arrowcolor=ACCENT,
+        bordercolor=BORDER,
     )
 
     class WizardApp:
+        STEP_META = [
+            ("Device & Files", "USB link & release assets"),
+            ("Safety Backup", "SHA-256 GPT, boot & dtbo"),
+            ("Storage Split", "Android & Fedora sizing"),
+            ("Fedora Account", "User, hostname & Wi-Fi"),
+            ("Flash & Boot", "Provision & boot Slot B"),
+        ]
+
         def __init__(self) -> None:
             self.script_dir = Path(__file__).resolve().parent
             self.work_dir = Path.cwd()
@@ -1460,6 +1725,9 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.busy = False
             self.current_step = 0
             self.step_done = [False, False, False, False, False]
+            self._fb_cache: Dict[str, Tuple[str, str]] = {}
+            self._last_mode: Optional[str] = None
+            self._poll_inflight = False
 
             self.orch = DualBootOrchestrator(
                 work_dir=self.work_dir,
@@ -1468,19 +1736,19 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             )
 
             # Release asset state
-            self.release_mode = tk.StringVar(value="local")  # "local" or "github"
+            self.release_mode = tk.StringVar(value="local")
             default_local = str(initial_local_path) if initial_local_path else ""
             self.local_path_var = tk.StringVar(value=default_local)
             self.assets = discover_local_assets(initial_local_path, script_dir=self.script_dir)
             if initial_installer_boot and initial_installer_boot.is_file():
                 self.assets.installer_boot_img = initial_installer_boot
-            self.latest_release_json: Optional[dict] = None
 
             # Backup & storage state
             self.skip_backup_var = tk.BooleanVar(value=False)
             self.skip_repart_var = tk.BooleanVar(value=False)
             self.include_esp_var = tk.BooleanVar(value=True)
             self.fedora_gib_var = tk.IntVar(value=64)
+            self.fedora_max_gib = 180
             self.confirm_repart_var = tk.StringVar(value="")
 
             # Account state
@@ -1497,9 +1765,9 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self._build_layout()
             self._auto_check_initial_files()
             self._poll_queue()
-            self.refresh_device_status()
+            self._start_auto_device_monitor()
 
-        # --- Thread-safe UI helpers ---
+        # --- Thread-safe UI Queue ---
         def enqueue_log(self, level: str, msg: str) -> None:
             self.ui_queue.put(("log", level, msg))
 
@@ -1517,17 +1785,19 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     if kind == "log":
                         self._append_log(item[1], item[2])
                     elif kind == "progress":
-                        self.progress_bar["value"] = max(0.0, min(100.0, item[1]))
+                        pct = max(0.0, min(100.0, item[1]))
+                        self.progress_bar["value"] = pct
                         self.status_label.configure(text=item[2])
+                        self.pct_label.configure(text=f"{pct:3.0f}%" if pct > 0 else "")
                     elif kind == "call":
                         item[1]()
             except queue.Empty:
                 pass
-            root.after(80, self._poll_queue)
+            root.after(70, self._poll_queue)
 
         def run_bg(self, label: str, fn: Callable[[], None], on_done: Optional[Callable[[], None]] = None) -> None:
             if self.busy:
-                messagebox.showinfo(APP_TITLE, "Another task is currently running. Please wait.")
+                messagebox.showinfo(APP_TITLE, "Another operation is currently running. Please wait.")
                 return
             self.busy = True
             self.enqueue_progress(2, label)
@@ -1542,84 +1812,147 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     self.enqueue_progress(0, f"Error: {e}")
                     self.enqueue_call(lambda err=str(e): messagebox.showerror(APP_TITLE, err))
                 finally:
-                    def _clear() -> None:
-                        self.busy = False
-                    self.enqueue_call(_clear)
+                    self.enqueue_call(lambda: setattr(self, "busy", False))
 
             threading.Thread(target=_worker, daemon=True).start()
+
+        # --- UI Primitives ---
+        def _pill(self, parent: tk.Widget, text: str, fg: str, bg: str) -> tk.Label:
+            return tk.Label(
+                parent, text=f" {text} ", bg=bg, fg=fg,
+                font=FONT_XS_BOLD, padx=6, pady=2
+            )
+
+        def _make_card(self, parent: tk.Widget, title: str, subtitle: str = "", right_widget_fn: Optional[Callable[[tk.Frame], None]] = None) -> tk.Frame:
+            card = tk.Frame(parent, bg=CARD_BG, padx=18, pady=14, highlightbackground=BORDER, highlightthickness=1)
+            card.pack(fill="x", pady=(0, 12))
+            hdr = tk.Frame(card, bg=CARD_BG)
+            hdr.pack(fill="x", pady=(0, 6 if subtitle else 8))
+            left = tk.Frame(hdr, bg=CARD_BG)
+            left.pack(side="left", fill="x", expand=True)
+            tk.Label(left, text=title, bg=CARD_BG, fg=TEXT, font=FONT_H2).pack(anchor="w")
+            if subtitle:
+                tk.Label(left, text=subtitle, bg=CARD_BG, fg=MUTED, font=FONT_SMALL, wraplength=660, justify="left").pack(anchor="w", pady=(2, 0))
+            if right_widget_fn:
+                right_widget_fn(hdr)
+            return card
+
+        def _styled_entry(self, parent: tk.Widget, textvariable: tk.StringVar, show: str = "", width: int = 0) -> tk.Entry:
+            kw = dict(
+                textvariable=textvariable, bg=INPUT_BG, fg=TEXT,
+                insertbackground=ACCENT, relief="flat", font=FONT_UI,
+                highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT,
+                show=show,
+            )
+            if width:
+                kw["width"] = width
+            return tk.Entry(parent, **kw)
 
         # --- Main Layout ---
         def _build_layout(self) -> None:
             main = tk.Frame(root, bg=BG)
             main.pack(fill="both", expand=True)
 
-            # Sidebar
-            sidebar = tk.Frame(main, bg=SIDEBAR_BG, width=240)
+            # Left Sidebar
+            sidebar = tk.Frame(main, bg=SIDEBAR_BG, width=258)
             sidebar.pack(side="left", fill="y")
             sidebar.pack_propagate(False)
+            tk.Frame(main, bg=BORDER, width=1).pack(side="left", fill="y")
 
-            hdr = tk.Frame(sidebar, bg=SIDEBAR_BG, padx=18, pady=20)
-            hdr.pack(fill="x")
-            tk.Label(hdr, text="PIPA DUALBOOT", bg=SIDEBAR_BG, fg=ACCENT, font=(FONT_UI[0], 13, "bold")).pack(anchor="w")
-            tk.Label(hdr, text="Xiaomi Pad 6 · Fedora 45", bg=SIDEBAR_BG, fg=MUTED, font=FONT_SMALL).pack(anchor="w", pady=(2, 0))
+            brand = tk.Frame(sidebar, bg=SIDEBAR_BG, padx=18, pady=18)
+            brand.pack(fill="x")
+            title_row = tk.Frame(brand, bg=SIDEBAR_BG)
+            title_row.pack(fill="x")
+            tk.Label(title_row, text="PIPA", bg=SIDEBAR_BG, fg=TEXT, font=(UI_FAMILY, 14, "bold")).pack(side="left")
+            tk.Label(title_row, text=" DUALBOOT", bg=SIDEBAR_BG, fg=ACCENT, font=(UI_FAMILY, 14, "bold")).pack(side="left")
+            ver_pill = tk.Label(title_row, text=f"v{APP_VERSION}", bg=CARD_ALT, fg=MUTED, font=FONT_XS_BOLD, padx=6, pady=1)
+            ver_pill.pack(side="right", pady=2)
+            tk.Label(brand, text="Xiaomi Pad 6 · Fedora 45 GNOME", bg=SIDEBAR_BG, fg=MUTED, font=FONT_XS).pack(anchor="w", pady=(3, 0))
 
-            tk.Frame(sidebar, bg=BORDER, height=1).pack(fill="x", padx=16)
+            tk.Frame(sidebar, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(0, 8))
 
-            self.step_buttons: List[tk.Button] = []
-            steps_meta = [
-                ("1", "Device & Release"),
-                ("2", "Safety Backup"),
-                ("3", "Storage Split"),
-                ("4", "Fedora Account"),
-                ("5", "Flash & Boot"),
-            ]
-            nav_frame = tk.Frame(sidebar, bg=SIDEBAR_BG, padx=12, pady=14)
-            nav_frame.pack(fill="x")
-            for idx, (num, title) in enumerate(steps_meta):
-                btn = tk.Button(
-                    nav_frame,
-                    text=f"  {num}   {title}",
-                    anchor="w",
-                    bg=SIDEBAR_BG,
-                    fg=TEXT,
-                    activebackground=INPUT_BG,
-                    activeforeground=ACCENT,
-                    relief="flat",
-                    bd=0,
-                    padx=10,
-                    pady=10,
-                    font=FONT_BOLD,
-                    cursor="hand2",
-                    command=lambda i=idx: self.show_step(i),
-                )
-                btn.pack(fill="x", pady=3)
-                self.step_buttons.append(btn)
+            # Sidebar Step Navigation Cards
+            self.step_cards: List[dict] = []
+            nav_wrap = tk.Frame(sidebar, bg=SIDEBAR_BG, padx=12, pady=4)
+            nav_wrap.pack(fill="x")
+            for idx, (title, desc) in enumerate(self.STEP_META):
+                row = tk.Frame(nav_wrap, bg=SIDEBAR_BG, cursor="hand2")
+                row.pack(fill="x", pady=3)
+                bar = tk.Frame(row, bg=SIDEBAR_BG, width=3)
+                bar.pack(side="left", fill="y")
+                inner = tk.Frame(row, bg=SIDEBAR_BG, padx=10, pady=8)
+                inner.pack(side="left", fill="both", expand=True)
+                badge = tk.Label(inner, text=f"{idx + 1}", width=2, bg=CARD_ALT, fg=TEXT_SEC, font=FONT_XS_BOLD, pady=2)
+                badge.pack(side="left", padx=(0, 10))
+                txt_box = tk.Frame(inner, bg=SIDEBAR_BG)
+                txt_box.pack(side="left", fill="x", expand=True)
+                lbl_t = tk.Label(txt_box, text=title, bg=SIDEBAR_BG, fg=TEXT, font=FONT_BOLD, anchor="w")
+                lbl_t.pack(fill="x")
+                lbl_d = tk.Label(txt_box, text=desc, bg=SIDEBAR_BG, fg=MUTED, font=FONT_XS, anchor="w")
+                lbl_d.pack(fill="x")
 
-            # Sidebar bottom device status & quick recovery
-            spacer = tk.Frame(sidebar, bg=SIDEBAR_BG)
-            spacer.pack(fill="both", expand=True)
+                for w in (row, bar, inner, badge, txt_box, lbl_t, lbl_d):
+                    w.bind("<Button-1>", lambda _e, i=idx: self.show_step(i))
 
+                self.step_cards.append({
+                    "row": row, "bar": bar, "inner": inner, "badge": badge,
+                    "txt_box": txt_box, "title": lbl_t, "desc": lbl_d,
+                })
+
+            tk.Frame(sidebar, bg=SIDEBAR_BG).pack(fill="both", expand=True)
+
+            # Sidebar Live Telemetry Card
             dev_box = tk.Frame(sidebar, bg=CARD_BG, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
-            dev_box.pack(fill="x", padx=14, pady=(0, 14))
-            tk.Label(dev_box, text="TABLET STATUS", bg=CARD_BG, fg=MUTED, font=(FONT_UI[0], 8, "bold")).pack(anchor="w")
-            self.dev_badge = tk.Label(dev_box, text="○ Checking...", bg=CARD_BG, fg=WARN, font=FONT_BOLD, wraplength=180, justify="left")
-            self.dev_badge.pack(anchor="w", pady=(4, 8))
+            dev_box.pack(fill="x", padx=12, pady=(0, 12))
+            dev_hdr = tk.Frame(dev_box, bg=CARD_BG)
+            dev_hdr.pack(fill="x")
+            tk.Label(dev_hdr, text="LIVE USB MONITOR", bg=CARD_BG, fg=MUTED, font=FONT_XS_BOLD).pack(side="left")
+            self.sb_live_dot = tk.Label(dev_hdr, text="● AUTO", bg=CARD_BG, fg=SUCCESS, font=FONT_XS_BOLD)
+            self.sb_live_dot.pack(side="right")
+
+            self.sb_headline = tk.Label(dev_box, text="Scanning USB...", bg=CARD_BG, fg=WARN, font=FONT_BOLD, wraplength=200, justify="left", anchor="w")
+            self.sb_headline.pack(fill="x", pady=(6, 2))
+            self.sb_detail = tk.Label(dev_box, text="Checking ADB, Fastboot & USB Serial", bg=CARD_BG, fg=MUTED, font=FONT_XS, wraplength=200, justify="left", anchor="w")
+            self.sb_detail.pack(fill="x", pady=(0, 10))
 
             tk.Button(
-                dev_box, text="Refresh Device", bg=INPUT_BG, fg=TEXT, relief="flat", padx=8, pady=5,
-                font=FONT_SMALL, cursor="hand2", command=self.refresh_device_status
+                dev_box, text="↻  Scan Tablet Now", bg=CARD_ALT, fg=TEXT, activebackground="#23324D",
+                activeforeground=TEXT, relief="flat", pady=5, font=FONT_SMALL, cursor="hand2",
+                command=lambda: self.refresh_device_status(manual=True)
             ).pack(fill="x", pady=(0, 6))
             tk.Button(
-                dev_box, text="Restore Android (Slot A)", bg="#1E293B", fg=WARN, relief="flat", padx=8, pady=5,
-                font=FONT_SMALL, cursor="hand2", command=self.on_restore_android
+                dev_box, text="⟲  Restore Android (Slot A)", bg=WARN_BG, fg=WARN, activebackground="#4F3308",
+                activeforeground=WARN, relief="flat", pady=5, font=FONT_SMALL, cursor="hand2",
+                command=self.on_restore_android
             ).pack(fill="x")
 
-            # Right content area
+            # Right Workspace
             right = tk.Frame(main, bg=BG)
             right.pack(side="left", fill="both", expand=True)
 
-            # Page stack container
-            self.pages_container = tk.Frame(right, bg=BG, padx=24, pady=18)
+            # Top Telemetry Header Strip
+            top_bar = tk.Frame(right, bg=HEADER_BG, padx=24, pady=12)
+            top_bar.pack(fill="x")
+            tk.Frame(right, bg=BORDER, height=1).pack(fill="x")
+
+            top_left = tk.Frame(top_bar, bg=HEADER_BG)
+            top_left.pack(side="left", fill="x", expand=True)
+            self.hdr_step_title = tk.Label(top_left, text="Step 1 · Device & Release Files", bg=HEADER_BG, fg=TEXT, font=FONT_H1)
+            self.hdr_step_title.pack(anchor="w")
+            self.hdr_step_sub = tk.Label(top_left, text="Connect your Xiaomi Pad 6 and select or download Fedora 45 GNOME", bg=HEADER_BG, fg=MUTED, font=FONT_SMALL)
+            self.hdr_step_sub.pack(anchor="w")
+
+            pills_box = tk.Frame(top_bar, bg=HEADER_BG)
+            pills_box.pack(side="right", pady=4)
+            self.chip_adb = self._pill(pills_box, "ADB: OFF", MUTED, CARD_ALT)
+            self.chip_adb.pack(side="left", padx=3)
+            self.chip_fb = self._pill(pills_box, "FASTBOOT: OFF", MUTED, CARD_ALT)
+            self.chip_fb.pack(side="left", padx=3)
+            self.chip_ser = self._pill(pills_box, "SERIAL: OFF", MUTED, CARD_ALT)
+            self.chip_ser.pack(side="left", padx=(3, 0))
+
+            # Page Container
+            self.pages_container = tk.Frame(right, bg=BG, padx=24, pady=16)
             self.pages_container.pack(fill="both", expand=True)
 
             self.pages = [
@@ -1630,38 +1963,53 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 self._build_step5_flash(),
             ]
 
-            # Progress bar + Navigation bar
-            bottom = tk.Frame(right, bg=SIDEBAR_BG, padx=20, pady=10, highlightbackground=BORDER, highlightthickness=1)
+            # Bottom Footer (Progress + Nav)
+            bottom = tk.Frame(right, bg=SIDEBAR_BG, padx=22, pady=10, highlightbackground=BORDER, highlightthickness=1)
             bottom.pack(fill="x", side="bottom")
 
             prog_row = tk.Frame(bottom, bg=SIDEBAR_BG)
-            prog_row.pack(fill="x", pady=(0, 8))
-            self.status_label = tk.Label(prog_row, text="Ready.", bg=SIDEBAR_BG, fg=MUTED, font=FONT_SMALL, anchor="w")
+            prog_row.pack(fill="x", pady=(0, 6))
+            self.status_label = tk.Label(prog_row, text="Ready.", bg=SIDEBAR_BG, fg=TEXT_SEC, font=FONT_SMALL, anchor="w")
             self.status_label.pack(side="left", fill="x", expand=True)
+            self.pct_label = tk.Label(prog_row, text="", bg=SIDEBAR_BG, fg=ACCENT, font=FONT_XS_BOLD)
+            self.pct_label.pack(side="right")
+
             self.progress_bar = ttk.Progressbar(bottom, mode="determinate", style="Horizontal.TProgressbar")
             self.progress_bar.pack(fill="x", pady=(0, 8))
 
             nav_row = tk.Frame(bottom, bg=SIDEBAR_BG)
             nav_row.pack(fill="x")
             self.log_visible = tk.BooleanVar(value=True)
-            ttk.Checkbutton(
-                nav_row, text="Show Live Console", variable=self.log_visible, command=self._toggle_log
+            tk.Checkbutton(
+                nav_row, text="Live Console", variable=self.log_visible, command=self._toggle_log,
+                bg=SIDEBAR_BG, fg=TEXT_SEC, selectcolor=INPUT_BG, activebackground=SIDEBAR_BG,
+                activeforeground=TEXT, font=FONT_SMALL, relief="flat", highlightthickness=0
             ).pack(side="left")
-            self.btn_back = ttk.Button(nav_row, text="← Back", style="Secondary.TButton", command=self.prev_step)
+
+            tk.Button(
+                nav_row, text="Clear", bg=CARD_ALT, fg=MUTED, relief="flat", padx=8, pady=2,
+                font=FONT_XS, cursor="hand2", command=self._clear_log
+            ).pack(side="left", padx=(10, 4))
+            tk.Button(
+                nav_row, text="Copy Log", bg=CARD_ALT, fg=MUTED, relief="flat", padx=8, pady=2,
+                font=FONT_XS, cursor="hand2", command=self._copy_log
+            ).pack(side="left")
+
+            self.btn_back = ttk.Button(nav_row, text="←  Back", style="Secondary.TButton", command=self.prev_step)
             self.btn_back.pack(side="right", padx=(8, 0))
-            self.btn_next = ttk.Button(nav_row, text="Next →", style="Accent.TButton", command=self.next_step)
+            self.btn_next = ttk.Button(nav_row, text="Next  →", style="Accent.TButton", command=self.next_step)
             self.btn_next.pack(side="right")
 
-            # Collapsible log console
-            self.log_frame = tk.Frame(right, bg=LOG_BG, height=130)
-            self.log_frame.pack(fill="x", side="bottom", padx=20, pady=(0, 6))
+            # Collapsible Console Drawer
+            self.log_frame = tk.Frame(right, bg=LOG_BG, height=118, highlightbackground=BORDER, highlightthickness=1)
+            self.log_frame.pack(fill="x", side="bottom", padx=22, pady=(0, 6))
             self.log_frame.pack_propagate(False)
             self.log_text = tk.Text(
                 self.log_frame, bg=LOG_BG, fg=TEXT, font=FONT_MONO, relief="flat",
                 wrap="word", state="disabled", padx=10, pady=6
             )
             self.log_text.pack(fill="both", expand=True)
-            self.log_text.tag_configure("INFO", foreground="#CBD5E1")
+            self.log_text.tag_configure("INFO", foreground="#94A3B8")
             self.log_text.tag_configure("OK", foreground=SUCCESS)
             self.log_text.tag_configure("WARN", foreground=WARN)
             self.log_text.tag_configure("ERR", foreground=DANGER)
@@ -1670,134 +2018,242 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
 
         def _toggle_log(self) -> None:
             if self.log_visible.get():
-                self.log_frame.pack(fill="x", side="bottom", padx=20, pady=(0, 6))
+                self.log_frame.pack(fill="x", side="bottom", padx=22, pady=(0, 6))
             else:
                 self.log_frame.pack_forget()
+
+        def _clear_log(self) -> None:
+            self.log_text.configure(state="normal")
+            self.log_text.delete("1.0", "end")
+            self.log_text.configure(state="disabled")
+
+        def _copy_log(self) -> None:
+            txt = self.log_text.get("1.0", "end").strip()
+            root.clipboard_clear()
+            root.clipboard_append(txt)
+            self.status_label.configure(text="Copied console log to clipboard.")
 
         def _append_log(self, level: str, msg: str) -> None:
             ts = datetime.datetime.now().strftime("%H:%M:%S")
             self.log_text.configure(state="normal")
-            self.log_text.insert("end", f"[{ts}] [{level}] {msg}\n", level if level in ("INFO", "OK", "WARN", "ERR") else "INFO")
+            self.log_text.insert("end", f"[{ts}] [{level:<4}] {msg}\n", level if level in ("INFO", "OK", "WARN", "ERR") else "INFO")
             self.log_text.see("end")
             self.log_text.configure(state="disabled")
 
-        def _make_card(self, parent: tk.Widget, title: str, subtitle: str = "") -> tk.Frame:
-            card = tk.Frame(parent, bg=CARD_BG, padx=18, pady=14, highlightbackground=BORDER, highlightthickness=1)
-            card.pack(fill="x", pady=(0, 12))
-            tk.Label(card, text=title, bg=CARD_BG, fg=TEXT, font=FONT_H2).pack(anchor="w")
-            if subtitle:
-                tk.Label(card, text=subtitle, bg=CARD_BG, fg=MUTED, font=FONT_SMALL, wraplength=680, justify="left").pack(anchor="w", pady=(2, 8))
-            return card
-
-        # --- Step 1: Device & Release Source ---
+        # --- Step 1: Device Detection & Release Source ---
         def _build_step1_device_release(self) -> tk.Frame:
             page = tk.Frame(self.pages_container, bg=BG)
-            tk.Label(page, text="Step 1 · Release Files & Device Check", bg=BG, fg=TEXT, font=FONT_H1).pack(anchor="w", pady=(0, 10))
 
-            # Release source card
-            card = self._make_card(
+            # Card A: Live Tablet & Tools Detection
+            dcard = self._make_card(
                 page,
-                "Fedora 45 GNOME Release Source",
-                "Already downloaded the release from GitHub? Pick your local folder or .zip file below — or let the wizard download the latest release automatically.",
+                "Tablet Connection & USB Diagnostics",
+                "Real-time detection across Android ADB, Fastboot Bootloader, and Zero-TWRP USB Serial (ignores Bluetooth COM ports).",
+                right_widget_fn=lambda hdr: ttk.Button(
+                    hdr, text="Install Platform Tools", style="Secondary.TButton", command=self.on_install_tools
+                ).pack(side="right"),
             )
 
-            mode_row = tk.Frame(card, bg=CARD_BG)
-            mode_row.pack(fill="x", pady=(4, 8))
-            ttk.Radiobutton(
-                mode_row, text="Use Already-Downloaded Local Release (Zip / Folder)",
-                variable=self.release_mode, value="local", command=self._update_release_mode_ui
-            ).pack(side="left", padx=(0, 18))
-            ttk.Radiobutton(
-                mode_row, text="Auto-Download Latest Release from GitHub",
-                variable=self.release_mode, value="github", command=self._update_release_mode_ui
-            ).pack(side="left")
+            diag_grid = tk.Frame(dcard, bg=CARD_BG)
+            diag_grid.pack(fill="x", pady=(2, 6))
+            diag_grid.columnconfigure(0, weight=1)
+            diag_grid.columnconfigure(1, weight=1)
 
-            # Local path picker sub-frame
-            self.local_frame = tk.Frame(card, bg=CARD_BG)
-            self.local_frame.pack(fill="x", pady=(4, 6))
-            path_entry = tk.Entry(
-                self.local_frame, textvariable=self.local_path_var, bg=INPUT_BG, fg=TEXT,
-                insertbackground=ACCENT, relief="flat", font=FONT_UI
+            def _diag_tile(col: int, row: int, label: str) -> Tuple[tk.Label, tk.Label]:
+                box = tk.Frame(diag_grid, bg=INPUT_BG, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
+                box.grid(row=row, column=col, sticky="ew", padx=(0 if col == 0 else 6, 6 if col == 0 else 0), pady=4)
+                top = tk.Frame(box, bg=INPUT_BG)
+                top.pack(fill="x")
+                tk.Label(top, text=label, bg=INPUT_BG, fg=MUTED, font=FONT_XS_BOLD).pack(side="left")
+                pill = self._pill(top, "WAITING", MUTED, CARD_ALT)
+                pill.pack(side="right")
+                val = tk.Label(box, text="Not detected", bg=INPUT_BG, fg=TEXT_SEC, font=FONT_SMALL, anchor="w")
+                val.pack(fill="x", pady=(4, 0))
+                return pill, val
+
+            self.d1_adb_pill, self.d1_adb_val = _diag_tile(0, 0, "ANDROID (ADB)")
+            self.d1_fb_pill, self.d1_fb_val = _diag_tile(1, 0, "FASTBOOT BOOTLOADER")
+            self.d1_ser_pill, self.d1_ser_val = _diag_tile(0, 1, "ZERO-TWRP INSTALLER (VID_0525)")
+            self.d1_tools_pill, self.d1_tools_val = _diag_tile(1, 1, "PLATFORM TOOLS (ADB / FASTBOOT)")
+
+            self.d1_hint_bar = tk.Label(
+                dcard, text="Tip: Enable USB Debugging in Android, OR hold Volume Down + Power to enter Fastboot.",
+                bg=CARD_ALT, fg=TEXT_SEC, font=FONT_SMALL, padx=12, pady=7, anchor="w", justify="left"
             )
-            path_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+            self.d1_hint_bar.pack(fill="x", pady=(6, 0))
+
+            # Card B: Fedora 45 Release Source
+            rcard = self._make_card(
+                page,
+                "Fedora 45 GNOME Release Files",
+                "Already downloaded the release? Browse to your .zip or folder — or auto-download directly from GitHub.",
+                right_widget_fn=lambda hdr: ttk.Button(
+                    hdr, text="Auto-Scan PC", style="Secondary.TButton", command=self.on_rescan_files
+                ).pack(side="right"),
+            )
+
+            # Segmented mode switcher
+            seg = tk.Frame(rcard, bg=INPUT_BG, padx=4, pady=4, highlightbackground=BORDER, highlightthickness=1)
+            seg.pack(fill="x", pady=(0, 8))
+            self.seg_local_btn = tk.Button(
+                seg, text="  Use Already-Downloaded Local Release (.zip / Folder)  ", relief="flat", bd=0,
+                font=FONT_BOLD, pady=6, cursor="hand2", command=lambda: self._set_release_mode("local")
+            )
+            self.seg_local_btn.pack(side="left", fill="x", expand=True)
+            self.seg_gh_btn = tk.Button(
+                seg, text="  Auto-Download Latest Release from GitHub  ", relief="flat", bd=0,
+                font=FONT_BOLD, pady=6, cursor="hand2", command=lambda: self._set_release_mode("github")
+            )
+            self.seg_gh_btn.pack(side="left", fill="x", expand=True)
+
+            # Local Path Row
+            self.local_frame = tk.Frame(rcard, bg=CARD_BG)
+            self.local_frame.pack(fill="x", pady=(2, 8))
+            self._styled_entry(self.local_frame, self.local_path_var).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
             ttk.Button(self.local_frame, text="Browse Zip...", style="Secondary.TButton", command=self.on_browse_zip).pack(side="left", padx=(0, 6))
             ttk.Button(self.local_frame, text="Browse Folder...", style="Secondary.TButton", command=self.on_browse_folder).pack(side="left")
 
-            # GitHub download sub-frame
-            self.github_frame = tk.Frame(card, bg=CARD_BG)
+            # GitHub Download Row
+            self.github_frame = tk.Frame(rcard, bg=CARD_BG)
             self.gh_info_lbl = tk.Label(
-                self.github_frame, text=f"Repository: {GITHUB_REPO} (latest release)",
-                bg=CARD_BG, fg=MUTED, font=FONT_SMALL
+                self.github_frame, text=f"Source: github.com/{GITHUB_REPO}/releases/latest",
+                bg=CARD_BG, fg=TEXT_SEC, font=FONT_SMALL
             )
             self.gh_info_lbl.pack(side="left", fill="x", expand=True)
             ttk.Button(self.github_frame, text="Download Latest Release", style="Accent.TButton", command=self.on_download_release).pack(side="right")
 
-            # Detected assets checklist
-            self.assets_summary_lbl = tk.Label(card, text="", bg=CARD_BG, fg=TEXT, font=FONT_MONO, justify="left", anchor="w")
-            self.assets_summary_lbl.pack(fill="x", pady=(8, 0))
-
-            # Platform tools card
-            tcard = self._make_card(
-                page,
-                "Android Platform Tools (adb & fastboot)",
-                "Needed to safely verify product=pipa, boot the RAM-only installer image, and flash Slot B.",
-            )
-            trow = tk.Frame(tcard, bg=CARD_BG)
-            trow.pack(fill="x", pady=(4, 0))
-            self.tools_lbl = tk.Label(trow, text="Checking adb & fastboot...", bg=CARD_BG, fg=MUTED, font=FONT_SMALL)
-            self.tools_lbl.pack(side="left", fill="x", expand=True)
-            ttk.Button(trow, text="Auto-Install Platform Tools", style="Secondary.TButton", command=self.on_install_tools).pack(side="right")
+            # Styled Asset Readiness Matrix
+            self.asset_matrix = tk.Frame(rcard, bg=INPUT_BG, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
+            self.asset_matrix.pack(fill="x")
+            self.asset_rows: Dict[str, Tuple[tk.Label, tk.Label]] = {}
+            for key, title in (
+                ("fedora", "Fedora 45 GNOME Image (.zip / boot+root)"),
+                ("installer", "Zero-TWRP RAM Installer (pipa-installer-boot.img)"),
+                ("apk", "Android Dual-Boot Switcher (PipaDualBootSwitcher.apk)"),
+            ):
+                r = tk.Frame(self.asset_matrix, bg=INPUT_BG)
+                r.pack(fill="x", pady=3)
+                tk.Label(r, text=title, bg=INPUT_BG, fg=TEXT, font=FONT_SMALL, width=42, anchor="w").pack(side="left")
+                pill = self._pill(r, "MISSING", MUTED, CARD_ALT)
+                pill.pack(side="left", padx=(0, 10))
+                info_l = tk.Label(r, text="Not selected", bg=INPUT_BG, fg=MUTED, font=FONT_MONO, anchor="w")
+                info_l.pack(side="left", fill="x", expand=True)
+                self.asset_rows[key] = (pill, info_l)
 
             self._update_release_mode_ui()
             return page
 
+        def _set_release_mode(self, mode: str) -> None:
+            self.release_mode.set(mode)
+            self._update_release_mode_ui()
+
         def _update_release_mode_ui(self) -> None:
-            if self.release_mode.get() == "local":
+            mode = self.release_mode.get()
+            if mode == "local":
+                self.seg_local_btn.configure(bg=ACCENT_BG, fg=ACCENT)
+                self.seg_gh_btn.configure(bg=INPUT_BG, fg=MUTED)
                 self.github_frame.pack_forget()
-                self.local_frame.pack(fill="x", pady=(4, 6), before=self.assets_summary_lbl)
+                self.local_frame.pack(fill="x", pady=(2, 8), before=self.asset_matrix)
             else:
+                self.seg_gh_btn.configure(bg=ACCENT_BG, fg=ACCENT)
+                self.seg_local_btn.configure(bg=INPUT_BG, fg=MUTED)
                 self.local_frame.pack_forget()
-                self.github_frame.pack(fill="x", pady=(4, 6), before=self.assets_summary_lbl)
+                self.github_frame.pack(fill="x", pady=(2, 8), before=self.asset_matrix)
             self._refresh_assets_summary()
 
-        def _auto_check_initial_files(self) -> None:
-            if not self.local_path_var.get():
-                # Look next to script or in user's Downloads folder for convenience
-                for cand_dir in (self.script_dir, self.work_dir / "downloads", Path.home() / "Downloads"):
-                    found = discover_local_assets(cand_dir, script_dir=self.script_dir)
-                    if found.fedora_archive or (found.boot_img and found.root_img):
-                        self.assets = found
-                        self.local_path_var.set(str(found.fedora_archive or cand_dir))
-                        break
+        def _scan_common_download_dirs(self) -> None:
+            cand_dirs = [
+                self.script_dir,
+                self.work_dir / "downloads",
+                self.work_dir / "scratch",
+                self.script_dir.parent / "scratch",
+                Path.home() / "Downloads",
+                Path.home() / "Downloads" / "Compressed",
+                Path.home() / "Downloads" / "Programs",
+                Path.home() / "Desktop",
+            ]
+            best_arch: Optional[Path] = None
+            best_inst: Optional[Path] = self.assets.installer_boot_img if (self.assets.installer_boot_img and self.assets.installer_boot_img.is_file()) else None
+            best_apk: Optional[Path] = None
+
+            apk_dbg = self.script_dir.parent / "dualboot-apk" / "app" / "build" / "outputs" / "apk" / "debug"
+            if apk_dbg.is_dir():
+                cand_dirs.append(apk_dbg)
+
+            for d in cand_dirs:
+                if not d.is_dir():
+                    continue
+                found = discover_local_assets(d, script_dir=self.script_dir)
+                if not best_arch and (found.fedora_archive or (found.boot_img and found.root_img)):
+                    best_arch = found.fedora_archive or d
+                if not best_inst and found.installer_boot_img:
+                    best_inst = found.installer_boot_img
+                if not best_apk and found.dualboot_apk:
+                    best_apk = found.dualboot_apk
+
+            if best_arch and not self.local_path_var.get():
+                self.local_path_var.set(str(best_arch))
             self._refresh_assets_summary()
-            adb, fb = self.orch.tools.refresh_tools()
-            if adb and fb:
-                self.tools_lbl.configure(text=f"✓ Found adb & fastboot ({fb})", fg=SUCCESS)
-            else:
-                self.tools_lbl.configure(text="⚠ Not in PATH yet — click 'Auto-Install Platform Tools' (official Google zip).", fg=WARN)
+            if not self.assets.installer_boot_img and best_inst:
+                self.assets.installer_boot_img = best_inst
+            if not self.assets.dualboot_apk and best_apk:
+                self.assets.dualboot_apk = best_apk
+            self._render_asset_rows()
+
+        def _auto_check_initial_files(self) -> None:
+            self._scan_common_download_dirs()
+
+        def on_rescan_files(self) -> None:
+            self.local_path_var.set("")
+            self._scan_common_download_dirs()
+            self.enqueue_log("INFO", "Scanned Downloads, Compressed, Desktop, and workspace for release assets.")
 
         def _refresh_assets_summary(self) -> None:
             p_str = self.local_path_var.get().strip()
             sel = Path(p_str) if p_str else None
+            kept_inst = self.assets.installer_boot_img if (self.assets.installer_boot_img and self.assets.installer_boot_img.is_file()) else None
             if sel and sel.exists():
                 self.assets = discover_local_assets(sel, script_dir=self.script_dir)
             else:
-                # Still keep script_dir installer boot if present
                 self.assets = discover_local_assets(None, script_dir=self.script_dir)
+            if not self.assets.installer_boot_img and kept_inst:
+                self.assets.installer_boot_img = kept_inst
+            self._render_asset_rows()
 
-            def _fmt(label: str, p: Optional[Path]) -> str:
-                if p and p.is_file():
-                    mb = p.stat().st_size / (1024 ** 2)
-                    return f"  [✓] {label:<24} {p.name} ({mb:.1f} MiB)"
-                return f"  [ ] {label:<24} Not selected yet"
+        def _render_asset_rows(self) -> None:
+            def _set_row(key: str, ok: bool, optional: bool, detail: str) -> None:
+                pill, lbl = self.asset_rows[key]
+                if ok:
+                    pill.configure(text=" READY ", fg=SUCCESS, bg=SUCCESS_BG)
+                    lbl.configure(text=detail, fg=TEXT_SEC)
+                elif optional:
+                    pill.configure(text=" OPTIONAL ", fg=MUTED, bg=CARD_ALT)
+                    lbl.configure(text=detail, fg=MUTED)
+                else:
+                    pill.configure(text=" NEEDED ", fg=WARN, bg=WARN_BG)
+                    lbl.configure(text=detail, fg=WARN)
 
-            lines = [
-                _fmt("Fedora 45 Archive:", self.assets.fedora_archive),
-                _fmt("Unpacked boot/root:", self.assets.root_img if (self.assets.boot_img and self.assets.root_img) else None),
-                _fmt("Zero-TWRP Installer:", self.assets.installer_boot_img),
-                _fmt("DualBoot Android APK:", self.assets.dualboot_apk),
-            ]
-            self.assets_summary_lbl.configure(text="\n".join(lines))
+            if self.assets.fedora_archive and self.assets.fedora_archive.is_file():
+                mb = self.assets.fedora_archive.stat().st_size / (1024 ** 2)
+                _set_row("fedora", True, False, f"{self.assets.fedora_archive.name}  ({mb:,.1f} MiB)")
+            elif self.assets.boot_img and self.assets.root_img:
+                mb = self.assets.root_img.stat().st_size / (1024 ** 2)
+                _set_row("fedora", True, False, f"boot.img + root.img  ({mb:,.1f} MiB)")
+            else:
+                _set_row("fedora", False, False, "Browse to your pipa-fedora-*.zip or click Download")
+
+            if self.assets.installer_boot_img and self.assets.installer_boot_img.is_file():
+                mb = self.assets.installer_boot_img.stat().st_size / (1024 ** 2)
+                _set_row("installer", True, False, f"{self.assets.installer_boot_img.name}  ({mb:.1f} MiB)")
+            else:
+                _set_row("installer", False, False, "Not found yet (included in PipaDualBoot-Installer.zip)")
+
+            if self.assets.dualboot_apk and self.assets.dualboot_apk.is_file():
+                mb = self.assets.dualboot_apk.stat().st_size / (1024 ** 2)
+                _set_row("apk", True, True, f"{self.assets.dualboot_apk.name}  ({mb:.1f} MiB)")
+            else:
+                _set_row("apk", False, True, "Optional Android 1-tap switcher APK")
+
             has_fedora = bool(self.assets.fedora_archive or (self.assets.boot_img and self.assets.root_img))
             self.step_done[0] = has_fedora
             self._refresh_sidebar()
@@ -1811,7 +2267,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 self.release_mode.set("local")
                 self.local_path_var.set(f)
                 self._update_release_mode_ui()
-                self.enqueue_log("OK", f"Selected local release file: {f}")
+                self.enqueue_log("OK", f"Selected release archive: {f}")
 
         def on_browse_folder(self) -> None:
             d = filedialog.askdirectory(title="Select Folder Containing Downloaded Release Files")
@@ -1819,17 +2275,16 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 self.release_mode.set("local")
                 self.local_path_var.set(d)
                 self._update_release_mode_ui()
-                self.enqueue_log("OK", f"Selected local release folder: {d}")
+                self.enqueue_log("OK", f"Selected release folder: {d}")
 
         def on_install_tools(self) -> None:
             def _task() -> None:
                 adb, fb = self.orch.tools.ensure_platform_tools(
                     progress_cb=lambda d, t: self.enqueue_progress((d / t * 100) if t else 50, "Downloading Platform Tools...")
                 )
-                self.enqueue_call(lambda: self.tools_lbl.configure(text=f"✓ Ready: {fb}", fg=SUCCESS))
-                self.enqueue_progress(100, "Android Platform Tools installed.")
+                self.enqueue_progress(100, f"Platform Tools ready: {fb}")
 
-            self.run_bg("Installing Google Android Platform Tools...", _task, on_done=self.refresh_device_status)
+            self.run_bg("Installing Google Android Platform Tools...", _task, on_done=lambda: self.refresh_device_status(manual=True))
 
         def on_download_release(self) -> None:
             def _task() -> None:
@@ -1844,7 +2299,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 for asset in rel.get("assets", []):
                     name = asset["name"]
                     if (
-                        (name.startswith("pipa-fedora-45-gnome-") and (name.endswith(".zip") or name.endswith(".tar.zst")))
+                        (name.startswith("pipa-fedora-") and (name.endswith(".zip") or name.endswith(".tar.zst")) and "installer" not in name.lower())
                         or name == "pipa-installer-boot.img"
                         or name == "PipaDualBootSwitcher.apk"
                     ):
@@ -1853,7 +2308,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 if not wanted:
                     raise RuntimeError(f"No matching Fedora release assets found in release '{tag}'.")
 
-                for idx, (name, url, sz) in enumerate(wanted):
+                for name, url, sz in wanted:
                     dest = dl_dir / name
                     if dest.is_file() and sz and dest.stat().st_size == sz:
                         self.enqueue_log("OK", f"Already downloaded: {name}")
@@ -1878,36 +2333,45 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
 
             self.run_bg("Fetching latest GitHub Release...", _task)
 
-        # --- Step 2: Safety Backup & Hardware Probe ---
+        # --- Step 2: Safety Backup & Probe ---
         def _build_step2_backup(self) -> tk.Frame:
             page = tk.Frame(self.pages_container, bg=BG)
-            tk.Label(page, text="Step 2 · Probe Tablet & Mandatory Safety Backup", bg=BG, fg=TEXT, font=FONT_H1).pack(anchor="w", pady=(0, 10))
 
             c1 = self._make_card(
                 page,
-                "1. Boot Zero-TWRP Installer & Inspect UFS Disk (Read-Only)",
-                "Boots pipa-installer-boot.img into RAM only (never touches flash), verifies product=pipa, and reads your exact UFS partition layout.",
+                "1. Boot Zero-TWRP Installer & Inspect UFS Partition Table (Read-Only)",
+                "Boots pipa-installer-boot.img strictly into RAM (zero flash writes), verifies product=pipa, and reads /dev/sda + boot_a + dtbo_a.",
+                right_widget_fn=lambda hdr: ttk.Button(
+                    hdr, text="Connect & Probe Tablet", style="Accent.TButton", command=self.on_probe_tablet
+                ).pack(side="right"),
             )
-            row1 = tk.Frame(c1, bg=CARD_BG)
-            row1.pack(fill="x", pady=(4, 6))
-            ttk.Button(row1, text="Connect & Probe Tablet", style="Accent.TButton", command=self.on_probe_tablet).pack(side="left")
-            self.probe_summary_lbl = tk.Label(c1, text="Not probed yet.", bg=CARD_BG, fg=MUTED, font=FONT_MONO, justify="left")
-            self.probe_summary_lbl.pack(anchor="w", pady=(8, 0))
+            self.probe_summary_lbl = tk.Label(
+                c1, text="Waiting for probe... Click 'Connect & Probe Tablet' with USB connected.",
+                bg=INPUT_BG, fg=MUTED, font=FONT_MONO, justify="left", anchor="w",
+                padx=12, pady=10, highlightbackground=BORDER, highlightthickness=1
+            )
+            self.probe_summary_lbl.pack(fill="x", pady=(4, 0))
 
             c2 = self._make_card(
                 page,
-                "2. Mandatory PC Backup (GPT Table + Android boot_a + dtbo_a)",
-                "Saves SHA-256 verified copies to ./pipa-backups/<timestamp>/ on your PC before any change can occur.",
+                "2. Mandatory SHA-256 Verified PC Backup",
+                "Streams gpt_sda.bin, dtbo_a.img, and boot_a.img over USB serial into ./pipa-backups/<timestamp>/ and verifies exact SHA-256 checksums.",
+                right_widget_fn=lambda hdr: ttk.Button(
+                    hdr, text="Backup to PC Now", style="Accent.TButton", command=self.on_run_backup
+                ).pack(side="right"),
             )
             row2 = tk.Frame(c2, bg=CARD_BG)
-            row2.pack(fill="x", pady=(4, 6))
-            ttk.Button(row2, text="Run Verified Backup to PC", style="Accent.TButton", command=self.on_run_backup).pack(side="left", padx=(0, 10))
+            row2.pack(fill="x", pady=(2, 6))
             ttk.Checkbutton(
-                row2, text="Skip backup (I already saved a verified backup)", variable=self.skip_backup_var,
-                command=self._update_backup_state
+                row2, text="Skip backup (I already saved a verified PC backup from an earlier run)",
+                variable=self.skip_backup_var, command=self._update_backup_state
             ).pack(side="left")
-            self.backup_status_lbl = tk.Label(c2, text="No backup created in this session yet.", bg=CARD_BG, fg=WARN, font=FONT_SMALL)
-            self.backup_status_lbl.pack(anchor="w", pady=(6, 0))
+            self.backup_status_lbl = tk.Label(
+                c2, text="No backup saved in this session yet.",
+                bg=INPUT_BG, fg=WARN, font=FONT_SMALL, padx=12, pady=8, anchor="w",
+                highlightbackground=BORDER, highlightthickness=1
+            )
+            self.backup_status_lbl.pack(fill="x", pady=(4, 0))
             return page
 
         def _update_backup_state(self) -> None:
@@ -1918,10 +2382,10 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             def _task() -> None:
                 port, info = self.orch.connect_or_boot_agent(self.assets.installer_boot_img)
                 ud = info.userdata_part
-                ud_txt = f"#{ud.number} ({ud.size_gib:.1f} GiB)" if ud else "NOT FOUND"
+                ud_txt = f"#{ud.number} ({ud.size_gib:.2f} GiB @ LBA {ud.start_512 // max(1, info.sector_bytes // 512)})" if ud else "NOT FOUND"
                 lx_txt = f"FOUND ({info.linux_dev})" if info.has_linux else "Not created yet (first-time dual-boot)"
                 summary = (
-                    f"USB Serial : {port}  |  GPT Verify: {info.sgdisk_verify}\n"
+                    f"USB Serial : {port}  |  sgdisk -v: {info.sgdisk_verify}\n"
                     f"UFS Disk   : {info.disk} ({info.disk_gib:.2f} GiB, {info.sector_bytes}B sectors, {len(info.partitions)} partitions)\n"
                     f"userdata   : {ud_txt}\n"
                     f"linux      : {lx_txt}"
@@ -1929,12 +2393,11 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
 
                 def _ui() -> None:
                     self.probe_summary_lbl.configure(text=summary, fg=SUCCESS)
-                    self.dev_badge.configure(text=f"● Installer Agent ({port})", fg=SUCCESS)
                     self._refresh_storage_step_from_probe()
 
                 self.enqueue_call(_ui)
 
-            self.run_bg("Connecting to Zero-TWRP installer agent...", _task)
+            self.run_bg("Connecting to Zero-TWRP installer agent...", _task, on_done=lambda: self.refresh_device_status(manual=True))
 
         def on_run_backup(self) -> None:
             def _task() -> None:
@@ -1943,50 +2406,70 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 bdir = self.orch.run_mandatory_backup()
 
                 def _ui() -> None:
-                    self.backup_status_lbl.configure(text=f"✓ SHA-256 verified backup saved to: {bdir}", fg=SUCCESS)
+                    self.backup_status_lbl.configure(text=f"✓ SHA-256 verified backup saved: {bdir}", fg=SUCCESS)
                     self._update_backup_state()
 
                 self.enqueue_call(_ui)
 
             self.run_bg("Backing up gpt_sda, dtbo_a, and boot_a...", _task)
 
-        # --- Step 3: Visual Storage Split ---
+        # --- Step 3: Storage Split (Custom Canvas Slider + Metric Cards) ---
         def _build_step3_storage(self) -> tk.Frame:
             page = tk.Frame(self.pages_container, bg=BG)
-            tk.Label(page, text="Step 3 · Storage Allocation (Android vs Fedora)", bg=BG, fg=TEXT, font=FONT_H1).pack(anchor="w", pady=(0, 10))
 
-            self.existing_linux_banner = tk.Frame(page, bg="#064E3B", padx=16, pady=12, highlightbackground=SUCCESS, highlightthickness=1)
+            self.existing_linux_banner = tk.Frame(page, bg=SUCCESS_BG, padx=16, pady=10, highlightbackground=SUCCESS, highlightthickness=1)
             tk.Label(
                 self.existing_linux_banner,
-                text="✓ Existing 'linux' partition detected! You can skip repartitioning and keep 100% of your Android data.",
-                bg="#064E3B", fg="#ECFDF5", font=FONT_BOLD, wraplength=680, justify="left"
+                text="✓ Existing 'linux' partition detected! Repartitioning is automatically skipped — Android data stays 100% untouched.",
+                bg=SUCCESS_BG, fg="#ECFDF5", font=FONT_BOLD, wraplength=740, justify="left"
             ).pack(anchor="w")
 
             card = self._make_card(
                 page,
-                "Choose Android / Fedora Storage Split",
-                "Uses exact 4096-byte UFS LBA arithmetic (1 MiB aligned, never overlaps partition 33 rescue).",
+                "Android vs Fedora Storage Allocation",
+                "Uses exact 4096-byte UFS LBA arithmetic (1 MiB aligned, guaranteed never to overlap partition 33 rescue).",
             )
 
             ttk.Checkbutton(
-                card, text="Skip Repartitioning (keep existing Android data & existing 'linux' partition)",
-                variable=self.skip_repart_var, command=self._refresh_storage_bar
-            ).pack(anchor="w", pady=(2, 8))
+                card, text="Skip Repartitioning (keep existing Android userdata & existing 'linux' partition)",
+                variable=self.skip_repart_var, command=self._refresh_storage_visuals
+            ).pack(anchor="w", pady=(0, 8))
 
-            # Visual storage bar canvas
-            self.bar_canvas = tk.Canvas(card, height=44, bg=INPUT_BG, highlightthickness=1, highlightbackground=BORDER)
-            self.bar_canvas.pack(fill="x", pady=(4, 8))
-            self.bar_canvas.bind("<Configure>", lambda _e: self._refresh_storage_bar())
+            # 3 Metric Readout Cards
+            metrics = tk.Frame(card, bg=CARD_BG)
+            metrics.pack(fill="x", pady=(0, 8))
+            for idx in range(3):
+                metrics.columnconfigure(idx, weight=1)
 
-            slider_row = tk.Frame(card, bg=CARD_BG)
-            slider_row.pack(fill="x", pady=(2, 6))
-            tk.Label(slider_row, text="Fedora Linux Size (GiB):", bg=CARD_BG, fg=TEXT, font=FONT_BOLD).pack(side="left")
-            self.fed_slider = tk.Scale(
-                slider_row, from_=MIN_FEDORA_GIB, to=180, orient="horizontal",
-                variable=self.fedora_gib_var, bg=CARD_BG, fg=ACCENT, troughcolor=INPUT_BG,
-                highlightthickness=0, command=lambda _v: self._refresh_storage_bar()
-            )
-            self.fed_slider.pack(side="left", fill="x", expand=True, padx=12)
+            def _metric(col: int, title: str, accent: str) -> tk.Label:
+                box = tk.Frame(metrics, bg=INPUT_BG, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
+                box.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 5, 5 if col < 2 else 0))
+                tk.Frame(box, bg=accent, height=2).pack(fill="x", pady=(0, 5))
+                tk.Label(box, text=title, bg=INPUT_BG, fg=MUTED, font=FONT_XS_BOLD).pack(anchor="w")
+                val = tk.Label(box, text="--", bg=INPUT_BG, fg=TEXT, font=(UI_FAMILY, 13, "bold"))
+                val.pack(anchor="w")
+                return val
+
+            self.m_android_lbl = _metric(0, "ANDROID (userdata)", INDIGO)
+            self.m_esp_lbl = _metric(1, "EFI / U-BOOT (esp)", WARN)
+            self.m_fedora_lbl = _metric(2, "FEDORA 45 (linux)", ACCENT)
+
+            # Proportional Storage Canvas Bar
+            self.bar_canvas = tk.Canvas(card, height=34, bg=INPUT_BG, highlightthickness=1, highlightbackground=BORDER)
+            self.bar_canvas.pack(fill="x", pady=(2, 8))
+            self.bar_canvas.bind("<Configure>", lambda _e: self._refresh_storage_visuals())
+
+            # Custom Smooth Interactive Canvas Slider
+            srow = tk.Frame(card, bg=CARD_BG)
+            srow.pack(fill="x", pady=(0, 6))
+            tk.Label(srow, text="Fedora Size:", bg=CARD_BG, fg=TEXT_SEC, font=FONT_BOLD).pack(side="left", padx=(0, 10))
+            self.slider_canvas = tk.Canvas(srow, height=28, bg=CARD_BG, highlightthickness=0, cursor="hand2")
+            self.slider_canvas.pack(side="left", fill="x", expand=True, padx=(0, 10))
+            self.slider_canvas.bind("<Configure>", lambda _e: self._draw_custom_slider())
+            self.slider_canvas.bind("<Button-1>", self._on_slider_drag)
+            self.slider_canvas.bind("<B1-Motion>", self._on_slider_drag)
+            self.slider_val_lbl = tk.Label(srow, text="64 GiB", bg=ACCENT_BG, fg=ACCENT, font=FONT_BOLD, padx=10, pady=3)
+            self.slider_val_lbl.pack(side="right")
 
             preset_row = tk.Frame(card, bg=CARD_BG)
             preset_row.pack(fill="x", pady=(2, 8))
@@ -1996,35 +2479,64 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     command=lambda v=val: self._set_fedora_preset(v)
                 ).pack(side="left", padx=(0, 6))
             ttk.Checkbutton(
-                preset_row, text="Include 128 MiB FAT32 ESP (recommended for U-Boot)",
-                variable=self.include_esp_var, command=self._refresh_storage_bar
+                preset_row, text="Include 128 MiB FAT32 ESP (U-Boot)",
+                variable=self.include_esp_var, command=self._refresh_storage_visuals
             ).pack(side="right")
 
-            self.plan_details_lbl = tk.Label(card, text="Probe tablet in Step 2 to calculate exact sectors.", bg=CARD_BG, fg=MUTED, font=FONT_MONO, justify="left")
-            self.plan_details_lbl.pack(anchor="w", pady=(4, 0))
+            self.plan_details_lbl = tk.Label(
+                card, text="Probe tablet in Step 2 to inspect exact hardware LBAs.",
+                bg=INPUT_BG, fg=MUTED, font=FONT_MONO, justify="left", anchor="w",
+                padx=10, pady=6, highlightbackground=BORDER, highlightthickness=1
+            )
+            self.plan_details_lbl.pack(fill="x")
 
             # Confirmation box for destructive first-time repartition
-            wcard = tk.Frame(page, bg="#2A1215", padx=16, pady=12, highlightbackground=DANGER, highlightthickness=1)
+            wcard = tk.Frame(page, bg=DANGER_BG, padx=16, pady=10, highlightbackground=DANGER, highlightthickness=1)
             wcard.pack(fill="x")
             tk.Label(
                 wcard,
                 text="⚠ FIRST-TIME REPARTITION WIPES ANDROID USERDATA ONCE — Back up personal files first!",
-                bg="#2A1215", fg="#FCA5A5", font=FONT_BOLD
+                bg=DANGER_BG, fg="#FECACA", font=FONT_BOLD
             ).pack(anchor="w")
-            crow = tk.Frame(wcard, bg="#2A1215")
-            crow.pack(fill="x", pady=(8, 0))
-            tk.Label(crow, text="Type REPARTITION to confirm:", bg="#2A1215", fg=TEXT, font=FONT_SMALL).pack(side="left")
-            tk.Entry(
-                crow, textvariable=self.confirm_repart_var, bg=INPUT_BG, fg=TEXT,
-                insertbackground=DANGER, relief="flat", width=18, font=FONT_BOLD
-            ).pack(side="left", padx=10, ipady=4)
+            crow = tk.Frame(wcard, bg=DANGER_BG)
+            crow.pack(fill="x", pady=(6, 0))
+            tk.Label(crow, text="Type REPARTITION to confirm:", bg=DANGER_BG, fg=TEXT_SEC, font=FONT_SMALL).pack(side="left")
+            self._styled_entry(crow, self.confirm_repart_var, width=18).pack(side="left", padx=10, ipady=4)
             ttk.Button(crow, text="Execute Repartition Now", style="Danger.TButton", command=self.on_execute_repartition).pack(side="left")
             return page
 
+        def _draw_custom_slider(self) -> None:
+            c = self.slider_canvas
+            c.delete("all")
+            w = max(120, c.winfo_width())
+            h = 28
+            pad = 12
+            lo, hi = MIN_FEDORA_GIB, max(MIN_FEDORA_GIB + 1, self.fedora_max_gib)
+            val = max(lo, min(hi, self.fedora_gib_var.get()))
+            frac = (val - lo) / (hi - lo)
+            tx = int(pad + frac * (w - 2 * pad))
+            cy = h // 2
+            c.create_line(pad, cy, w - pad, cy, fill=INPUT_BG, width=6, capstyle="round")
+            c.create_line(pad, cy, tx, cy, fill=ACCENT, width=6, capstyle="round")
+            c.create_oval(tx - 9, cy - 9, tx + 9, cy + 9, fill=TEXT, outline=ACCENT, width=2)
+            self.slider_val_lbl.configure(text=f"{val} GiB")
+
+        def _on_slider_drag(self, event) -> None:
+            if self.skip_repart_var.get():
+                return
+            w = max(120, self.slider_canvas.winfo_width())
+            pad = 12
+            frac = max(0.0, min(1.0, (event.x - pad) / max(1, w - 2 * pad)))
+            lo, hi = MIN_FEDORA_GIB, max(MIN_FEDORA_GIB + 1, self.fedora_max_gib)
+            new_val = int(round(lo + frac * (hi - lo)))
+            if new_val != self.fedora_gib_var.get():
+                self.fedora_gib_var.set(new_val)
+                self._refresh_storage_visuals()
+
         def _set_fedora_preset(self, gib: int) -> None:
-            hi = int(self.fed_slider.cget("to"))
-            self.fedora_gib_var.set(min(gib, hi))
-            self._refresh_storage_bar()
+            self.skip_repart_var.set(False)
+            self.fedora_gib_var.set(min(gib, self.fedora_max_gib))
+            self._refresh_storage_visuals()
 
         def _refresh_storage_step_from_probe(self) -> None:
             info = self.orch.probe_info
@@ -2036,34 +2548,40 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 self.step_done[2] = True
             else:
                 self.existing_linux_banner.pack_forget()
-                max_f = max_fedora_gib_for_probe(info, self.include_esp_var.get())
-                self.fed_slider.configure(to=max_f)
-                if self.fedora_gib_var.get() > max_f:
-                    self.fedora_gib_var.set(max(MIN_FEDORA_GIB, max_f // 2))
-            self._refresh_storage_bar()
+                self.fedora_max_gib = max_fedora_gib_for_probe(info, self.include_esp_var.get())
+                if self.fedora_gib_var.get() > self.fedora_max_gib:
+                    self.fedora_gib_var.set(max(MIN_FEDORA_GIB, self.fedora_max_gib // 2))
+            self._refresh_storage_visuals()
 
-        def _refresh_storage_bar(self) -> None:
+        def _refresh_storage_visuals(self) -> None:
+            self._draw_custom_slider()
             c = self.bar_canvas
             c.delete("all")
             w = max(300, c.winfo_width())
-            h = 44
+            h = 34
 
             info = self.orch.probe_info
             if self.skip_repart_var.get():
-                c.create_rectangle(0, 0, w, h, fill="#065F46", outline="")
-                c.create_text(w // 2, h // 2, text="Repartition Skipped — Existing Partitions Kept Intact", fill=TEXT, font=FONT_BOLD)
+                c.create_rectangle(0, 0, w, h, fill=SUCCESS_BG, outline="")
+                c.create_text(w // 2, h // 2, text="Repartition Skipped — Existing Partitions Kept Intact", fill="#ECFDF5", font=FONT_BOLD)
+                self.m_android_lbl.configure(text="Untouched")
+                self.m_esp_lbl.configure(text="Untouched")
+                self.m_fedora_lbl.configure(text="Existing linux")
                 self.plan_details_lbl.configure(text="Safe mode: Android userdata will NOT be modified.", fg=SUCCESS)
                 self.step_done[2] = True
                 self._refresh_sidebar()
                 return
 
             if not info:
-                # Preview on virtual 236 GiB disk until probed
                 total_g = 216.0
                 fed_g = float(self.fedora_gib_var.get())
-                and_g = max(24.0, total_g - fed_g)
-                self._draw_bar_segments(c, w, h, and_g, 0.125 if self.include_esp_var.get() else 0.0, fed_g)
-                self.plan_details_lbl.configure(text="Preview (probe tablet in Step 2 for exact LBA sectors).", fg=MUTED)
+                esp_m = ESP_MIB if self.include_esp_var.get() else 0
+                and_g = max(24.0, total_g - fed_g - (esp_m / 1024.0))
+                self.m_android_lbl.configure(text=f"~{and_g:.1f} GiB")
+                self.m_esp_lbl.configure(text=f"{esp_m} MiB" if esp_m else "Disabled")
+                self.m_fedora_lbl.configure(text=f"{fed_g:.1f} GiB")
+                self._draw_bar_segments(c, w, h, and_g, esp_m / 1024.0, fed_g)
+                self.plan_details_lbl.configure(text="Preview (probe tablet in Step 2 for exact hardware LBA layout).", fg=MUTED)
                 return
 
             if info.has_linux:
@@ -2072,15 +2590,18 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
 
             try:
                 plan = compute_repartition_plan(info, self.fedora_gib_var.get(), self.include_esp_var.get())
+                self.m_android_lbl.configure(text=f"{plan.android_gib:.2f} GiB")
+                self.m_esp_lbl.configure(text=f"{plan.esp_mib} MiB" if plan.include_esp else "Disabled")
+                self.m_fedora_lbl.configure(text=f"{plan.fedora_gib:.2f} GiB")
                 self._draw_bar_segments(c, w, h, plan.android_gib, plan.esp_mib / 1024.0, plan.fedora_gib)
                 esp_line = f"  esp      #{plan.esp_num}: LBA {plan.esp_start_lba}..{plan.esp_end_lba} ({plan.esp_mib} MiB FAT32)\n" if plan.include_esp else ""
                 self.plan_details_lbl.configure(
                     text=(
-                        f"  userdata #{plan.userdata_num}: LBA {plan.userdata_start_lba}..{plan.userdata_end_lba} ({plan.android_gib:.2f} GiB Android)\n"
+                        f"  userdata #{plan.userdata_num}: LBA {plan.userdata_start_lba}..{plan.userdata_end_lba} ({plan.android_gib:.2f} GiB)\n"
                         f"{esp_line}"
-                        f"  linux    #{plan.linux_num}: LBA {plan.linux_start_lba}..{plan.linux_end_lba} ({plan.fedora_gib:.2f} GiB Fedora)"
+                        f"  linux    #{plan.linux_num}: LBA {plan.linux_start_lba}..{plan.linux_end_lba} ({plan.fedora_gib:.2f} GiB)"
                     ),
-                    fg=TEXT,
+                    fg=TEXT_SEC,
                 )
             except Exception as e:
                 self.plan_details_lbl.configure(text=f"⚠ {e}", fg=WARN)
@@ -2096,7 +2617,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 c.create_rectangle(x, 0, x + w_esp, h, fill=WARN, outline="")
                 x += w_esp
             c.create_rectangle(x, 0, w, h, fill=ACCENT, outline="")
-            c.create_text(x + (w - x) // 2, h // 2, text=f"Fedora · {fed_g:.1f} GiB", fill="#06121F", font=FONT_BOLD)
+            c.create_text(x + (w - x) // 2, h // 2, text=f"Fedora · {fed_g:.1f} GiB", fill="#04111D", font=FONT_BOLD)
 
         def on_execute_repartition(self) -> None:
             if self.skip_repart_var.get():
@@ -2120,13 +2641,13 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     res = cli.repartition(plan.requested_fedora_gib, plan.include_esp, "PIPA_WIPE_USERDATA")
                     self.enqueue_log("OK", f"Tablet repartition succeeded: {res}")
                     self.orch.probe_info = cli.probe()
-                self.enqueue_progress(100, "Repartition complete! Reboot Android once to format smaller userdata, then proceed.")
+                self.enqueue_progress(100, "Repartition complete! Boot Android once to format smaller userdata.")
                 self.enqueue_call(lambda: (
                     setattr(self, "step_done", [self.step_done[0], self.step_done[1], True, self.step_done[3], self.step_done[4]]),
                     self._refresh_sidebar(),
                     messagebox.showinfo(
                         APP_TITLE,
-                        "Repartition complete!\n\nNext: Click 'Restore Android (Slot A)' once so Android formats the smaller userdata partition cleanly, then return to Fastboot (or stay connected) and continue to Step 4 & 5."
+                        "Repartition complete!\n\nNext: Click 'Restore Android (Slot A)' once so Android formats the smaller userdata cleanly, then continue to Step 4 & 5."
                     ),
                 ))
 
@@ -2135,38 +2656,33 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         # --- Step 4: Fedora Account & Wi-Fi ---
         def _build_step4_account(self) -> tk.Frame:
             page = tk.Frame(self.pages_container, bg=BG)
-            tk.Label(page, text="Step 4 · Fedora 45 Account & Wi-Fi Setup", bg=BG, fg=TEXT, font=FONT_H1).pack(anchor="w", pady=(0, 10))
 
             card = self._make_card(
                 page,
                 "First-Boot Provisioning (/etc/pipa-firstboot.env)",
-                "Automatically applied on your very first Fedora boot (user rename, password, hostname, timezone, GNOME auto-login, Wi-Fi, and automatic ext4 resize2fs), then securely deleted.",
+                "Applied automatically on Fedora's first boot (user rename, passwords, hostname, timezone, GNOME auto-login, Wi-Fi, resize2fs), then deleted.",
             )
 
             grid = tk.Frame(card, bg=CARD_BG)
-            grid.pack(fill="x", pady=(6, 0))
+            grid.pack(fill="x", pady=(4, 0))
             grid.columnconfigure(1, weight=1)
             grid.columnconfigure(3, weight=1)
 
             def _field(r: int, c: int, label: str, var: tk.StringVar, secret: bool = False) -> tk.Entry:
-                tk.Label(grid, text=label, bg=CARD_BG, fg=MUTED, font=FONT_SMALL).grid(row=r, column=c, sticky="w", padx=(0, 8), pady=6)
-                ent = tk.Entry(
-                    grid, textvariable=var, bg=INPUT_BG, fg=TEXT, insertbackground=ACCENT,
-                    relief="flat", font=FONT_UI, show="•" if secret else ""
-                )
-                ent.grid(row=r, column=c + 1, sticky="ew", padx=(0, 16), pady=6, ipady=5)
+                tk.Label(grid, text=label, bg=CARD_BG, fg=TEXT_SEC, font=FONT_SMALL).grid(row=r, column=c, sticky="w", padx=(0, 8), pady=7)
+                ent = self._styled_entry(grid, var, show="•" if secret else "")
+                ent.grid(row=r, column=c + 1, sticky="ew", padx=(0, 16), pady=7, ipady=6)
                 return ent
 
-            _field(0, 0, "Username", self.user_var)
+            _field(0, 0, "Linux Username", self.user_var)
             _field(0, 2, "Hostname", self.host_var)
             self.e_pass = _field(1, 0, "User Password", self.pass_var, secret=True)
             self.e_rpass = _field(1, 2, "Root Password", self.root_pass_var, secret=True)
 
-            tk.Label(grid, text="Timezone", bg=CARD_BG, fg=MUTED, font=FONT_SMALL).grid(row=2, column=0, sticky="w", padx=(0, 8), pady=6)
-            tz_cb = ttk.Combobox(grid, textvariable=self.tz_var, values=COMMON_TIMEZONES)
-            tz_cb.grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=6)
+            tk.Label(grid, text="Timezone", bg=CARD_BG, fg=TEXT_SEC, font=FONT_SMALL).grid(row=2, column=0, sticky="w", padx=(0, 8), pady=7)
+            ttk.Combobox(grid, textvariable=self.tz_var, values=COMMON_TIMEZONES).grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=7)
 
-            ttk.Checkbutton(grid, text="Enable GNOME Auto-Login", variable=self.autologin_var).grid(row=2, column=2, columnspan=2, sticky="w", pady=6)
+            ttk.Checkbutton(grid, text="Enable GNOME Auto-Login", variable=self.autologin_var).grid(row=2, column=2, columnspan=2, sticky="w", pady=7)
 
             _field(3, 0, "Wi-Fi SSID (optional)", self.wifi_ssid_var)
             self.e_wpass = _field(3, 2, "Wi-Fi Password", self.wifi_pass_var, secret=True)
@@ -2184,38 +2700,46 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         # --- Step 5: Flash & Boot ---
         def _build_step5_flash(self) -> tk.Frame:
             page = tk.Frame(self.pages_container, bg=BG)
-            tk.Label(page, text="Step 5 · Flash Fedora 45 GNOME & Boot", bg=BG, fg=TEXT, font=FONT_H1).pack(anchor="w", pady=(0, 10))
 
             card = self._make_card(
                 page,
-                "Automated Flash & First-Boot Provisioning",
-                "Extracts boot.img + root.img, flashes Slot B (boot_b, linux, erases dtbo_b), injects your Fedora account & Wi-Fi, activates Slot B, and boots Fedora 45 GNOME.",
+                "Pre-Flight Summary & Slot B Flash",
+                "Extracts boot.img + root.img, flashes Slot B (boot_b, linux, erases dtbo_b), writes /etc/pipa-firstboot.env, and boots Fedora 45 GNOME.",
             )
-            self.flash_summary_lbl = tk.Label(card, text="", bg=CARD_BG, fg=TEXT, font=FONT_MONO, justify="left")
-            self.flash_summary_lbl.pack(anchor="w", pady=(4, 12))
+            self.flash_summary_lbl = tk.Label(
+                card, text="", bg=INPUT_BG, fg=TEXT_SEC, font=FONT_MONO, justify="left",
+                anchor="w", padx=12, pady=10, highlightbackground=BORDER, highlightthickness=1
+            )
+            self.flash_summary_lbl.pack(fill="x", pady=(2, 12))
 
             btn_row = tk.Frame(card, bg=CARD_BG)
             btn_row.pack(fill="x")
-            ttk.Button(btn_row, text="Dry-Run Preview (Safe)", style="Secondary.TButton", command=lambda: self.on_flash(dry_run=True)).pack(side="left", padx=(0, 10))
+            ttk.Button(btn_row, text="Dry-Run Preview (Zero Writes)", style="Secondary.TButton", command=lambda: self.on_flash(dry_run=True)).pack(side="left", padx=(0, 10))
             ttk.Button(btn_row, text="Flash & Boot Fedora 45 GNOME", style="Accent.TButton", command=lambda: self.on_flash(dry_run=False)).pack(side="left")
 
             apk_card = self._make_card(
                 page,
-                "Optional: Install Pipa DualBoot Switcher APK on Android",
-                "When your tablet is booted in Android with USB Debugging enabled, click below to install PipaDualBootSwitcher.apk for 1-tap switching between Android & Fedora.",
+                "Install Pipa DualBoot Switcher APK on Android",
+                "Boot Android with USB Debugging enabled to install PipaDualBootSwitcher.apk for 1-tap switching between Android & Fedora.",
+                right_widget_fn=lambda hdr: ttk.Button(
+                    hdr, text="Install APK via ADB", style="Secondary.TButton", command=self.on_install_apk
+                ).pack(side="right"),
             )
-            ttk.Button(apk_card, text="Install PipaDualBootSwitcher.apk via ADB", style="Secondary.TButton", command=self.on_install_apk).pack(anchor="w", pady=(4, 0))
+            tk.Label(
+                apk_card, text="Note: Rebooting between OSes does not affect your apps — Slot A remains Android and Slot B boots Fedora.",
+                bg=CARD_BG, fg=MUTED, font=FONT_SMALL
+            ).pack(anchor="w")
             return page
 
         def _refresh_flash_summary(self) -> None:
-            src = self.assets.fedora_archive or self.assets.root_img or "NOT SELECTED"
-            inst = self.assets.installer_boot_img.name if self.assets.installer_boot_img else "Not found (skip first-boot config)"
+            src = self.assets.fedora_archive or self.assets.root_img or "NOT SELECTED (choose in Step 1)"
+            inst = self.assets.installer_boot_img.name if self.assets.installer_boot_img else "Not loaded (default login: user / 147147)"
             txt = (
                 f"  Fedora Image : {src}\n"
                 f"  Installer    : {inst}\n"
-                f"  Account      : {self.user_var.get()}@{self.host_var.get()} (TZ: {self.tz_var.get()}, AutoLogin: {'Yes' if self.autologin_var.get() else 'No'})\n"
-                f"  Wi-Fi        : {self.wifi_ssid_var.get() or '(configure on tablet)'}\n"
-                f"  Target Slot  : Slot B (boot_b + linux + erase dtbo_b) — Android Slot A stays intact"
+                f"  Account      : {self.user_var.get()}@{self.host_var.get()}  |  TZ: {self.tz_var.get()}  |  AutoLogin: {'Yes' if self.autologin_var.get() else 'No'}\n"
+                f"  Wi-Fi        : {self.wifi_ssid_var.get() or '(configure after boot)'}\n"
+                f"  Target Slot  : Slot B (boot_b + linux + erase dtbo_b) — Android Slot A stays untouched"
             )
             self.flash_summary_lbl.configure(text=txt)
 
@@ -2242,7 +2766,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     return
                 if not messagebox.askyesno(
                     APP_TITLE,
-                    "Flash Fedora 45 GNOME to Slot B (boot_b + linux + erase dtbo_b) and reboot into Fedora?\n\nYour Android Slot A (boot_a + dtbo_a) will NOT be touched."
+                    "Flash Fedora 45 GNOME to Slot B (boot_b + linux + erase dtbo_b) and reboot into Fedora?\n\nYour Android Slot A (boot_a + dtbo_a) will NOT be modified."
                 ):
                     return
 
@@ -2276,7 +2800,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 return
             self.run_bg("Switching back to Android Slot A...", self.orch.restore_android_slot_a)
 
-        # --- Navigation & Device Polling ---
+        # --- Navigation & Continuous Live Device Detection ---
         def show_step(self, idx: int) -> None:
             self.current_step = max(0, min(len(self.pages) - 1, idx))
             for i, p in enumerate(self.pages):
@@ -2284,23 +2808,34 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     p.pack(fill="both", expand=True)
                 else:
                     p.pack_forget()
+            title, sub = self.STEP_META[self.current_step]
+            self.hdr_step_title.configure(text=f"Step {self.current_step + 1} · {title}")
+            self.hdr_step_sub.configure(text=sub)
+
             if self.current_step == 2:
-                self._refresh_storage_bar()
+                self._refresh_storage_visuals()
             elif self.current_step == 4:
                 self._refresh_flash_summary()
             self.btn_back.configure(state="disabled" if self.current_step == 0 else "normal")
-            self.btn_next.configure(text="Finish" if self.current_step == len(self.pages) - 1 else "Next →")
+            self.btn_next.configure(text="Close" if self.current_step == len(self.pages) - 1 else "Next  →")
             self._refresh_sidebar()
 
         def _refresh_sidebar(self) -> None:
-            titles = ["Device & Release", "Safety Backup", "Storage Split", "Fedora Account", "Flash & Boot"]
-            for i, btn in enumerate(self.step_buttons):
-                mark = "✓" if self.step_done[i] else str(i + 1)
-                btn.configure(
-                    text=f"  {mark}   {titles[i]}",
-                    bg=INPUT_BG if i == self.current_step else SIDEBAR_BG,
-                    fg=ACCENT if i == self.current_step else (SUCCESS if self.step_done[i] else TEXT),
-                )
+            for i, sc in enumerate(self.step_cards):
+                active = i == self.current_step
+                done = self.step_done[i]
+                row_bg = CARD_ALT if active else SIDEBAR_BG
+                bar_col = ACCENT if active else (SUCCESS if done else SIDEBAR_BG)
+                b_bg = ACCENT_BG if active else (SUCCESS_BG if done else CARD_ALT)
+                b_fg = ACCENT if active else (SUCCESS if done else TEXT_SEC)
+                t_fg = TEXT if active else (SUCCESS if done else TEXT_SEC)
+
+                for k in ("row", "inner", "txt_box"):
+                    sc[k].configure(bg=row_bg)
+                sc["bar"].configure(bg=bar_col)
+                sc["badge"].configure(text="✓" if done else f"{i + 1}", bg=b_bg, fg=b_fg)
+                sc["title"].configure(bg=row_bg, fg=t_fg)
+                sc["desc"].configure(bg=row_bg)
 
         def prev_step(self) -> None:
             self.show_step(self.current_step - 1)
@@ -2311,21 +2846,116 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             else:
                 self.show_step(self.current_step + 1)
 
-        def refresh_device_status(self) -> None:
+        def _start_auto_device_monitor(self) -> None:
+            self.refresh_device_status(manual=False)
+            root.after(2200, self._start_auto_device_monitor)
+
+        def _apply_snapshot_to_ui(self, snap: DeviceSnapshot, adb_path: Optional[str], fb_path: Optional[str], manual: bool) -> None:
+            mode_colors = {
+                "adb": (SUCCESS, SUCCESS_BG),
+                "fastboot": (ACCENT, ACCENT_BG),
+                "installer": (ACCENT, ACCENT_BG),
+                "adb_unauth": (WARN, WARN_BG),
+                "adb_offline": (WARN, WARN_BG),
+                "driver_issue": (WARN, WARN_BG),
+                "wrong_device": (DANGER, DANGER_BG),
+                "none": (MUTED, CARD_ALT),
+            }
+            fg, _bg = mode_colors.get(snap.mode, (MUTED, CARD_ALT))
+
+            # Sidebar summary
+            self.sb_headline.configure(text=snap.headline, fg=fg)
+            self.sb_detail.configure(text=snap.detail)
+
+            # Top header chips
+            if snap.adb_state == "device":
+                self.chip_adb.configure(text=f" ADB: {snap.adb_serial} ", fg=SUCCESS, bg=SUCCESS_BG)
+            elif snap.adb_state == "unauthorized":
+                self.chip_adb.configure(text=" ADB: UNAUTH ", fg=WARN, bg=WARN_BG)
+            else:
+                self.chip_adb.configure(text=" ADB: OFF ", fg=MUTED, bg=CARD_ALT)
+
+            if snap.fastboot_serial:
+                slot = f" ({snap.fastboot_slot.upper()})" if snap.fastboot_slot else ""
+                self.chip_fb.configure(text=f" FASTBOOT: {snap.fastboot_product or 'pipa'}{slot} ", fg=ACCENT, bg=ACCENT_BG)
+            else:
+                self.chip_fb.configure(text=" FASTBOOT: OFF ", fg=MUTED, bg=CARD_ALT)
+
+            if snap.serial_port:
+                self.chip_ser.configure(text=f" INSTALLER: {snap.serial_port} ", fg=ACCENT, bg=ACCENT_BG)
+            else:
+                self.chip_ser.configure(text=" INSTALLER: OFF ", fg=MUTED, bg=CARD_ALT)
+
+            # Step 1 Diagnostics tiles
+            if snap.adb_state == "device":
+                self.d1_adb_pill.configure(text=" READY ", fg=SUCCESS, bg=SUCCESS_BG)
+                self.d1_adb_val.configure(text=f"{snap.adb_serial} · {snap.adb_model or snap.adb_product or 'pipa'}", fg=TEXT)
+            elif snap.adb_state == "unauthorized":
+                self.d1_adb_pill.configure(text=" UNAUTHORIZED ", fg=WARN, bg=WARN_BG)
+                self.d1_adb_val.configure(text=f"{snap.adb_serial} — tap Allow USB Debugging on tablet", fg=WARN)
+            elif snap.adb_state != "none":
+                self.d1_adb_pill.configure(text=f" {snap.adb_state.upper()} ", fg=WARN, bg=WARN_BG)
+                self.d1_adb_val.configure(text=f"{snap.adb_serial}", fg=WARN)
+            else:
+                self.d1_adb_pill.configure(text=" OFFLINE ", fg=MUTED, bg=CARD_ALT)
+                self.d1_adb_val.configure(text="Not connected in Android", fg=MUTED)
+
+            if snap.fastboot_serial:
+                ok_fb = (snap.fastboot_product or "pipa").lower() == "pipa"
+                self.d1_fb_pill.configure(
+                    text=" READY " if ok_fb else " WRONG DEVICE ",
+                    fg=ACCENT if ok_fb else DANGER,
+                    bg=ACCENT_BG if ok_fb else DANGER_BG,
+                )
+                slot_s = f"Slot {snap.fastboot_slot.upper()}" if snap.fastboot_slot else "Fastboot"
+                self.d1_fb_val.configure(
+                    text=f"{snap.fastboot_serial} · {snap.fastboot_product or 'pipa'} · {slot_s}",
+                    fg=TEXT if ok_fb else DANGER,
+                )
+            elif snap.driver_warning:
+                self.d1_fb_pill.configure(text=" NO DRIVER ", fg=WARN, bg=WARN_BG)
+                self.d1_fb_val.configure(text=snap.driver_warning, fg=WARN)
+            else:
+                self.d1_fb_pill.configure(text=" OFFLINE ", fg=MUTED, bg=CARD_ALT)
+                self.d1_fb_val.configure(text="Not in bootloader mode", fg=MUTED)
+
+            if snap.serial_port:
+                self.d1_ser_pill.configure(text=" ACTIVE ", fg=ACCENT, bg=ACCENT_BG)
+                self.d1_ser_val.configure(text=f"{snap.serial_port} (USB Gadget VID_0525)", fg=TEXT)
+            else:
+                self.d1_ser_pill.configure(text=" STANDBY ", fg=MUTED, bg=CARD_ALT)
+                self.d1_ser_val.configure(text="Boots automatically when Probing / Flashing", fg=MUTED)
+
+            if adb_path and fb_path:
+                self.d1_tools_pill.configure(text=" INSTALLED ", fg=SUCCESS, bg=SUCCESS_BG)
+                self.d1_tools_val.configure(text=str(Path(fb_path).parent), fg=TEXT_SEC)
+            else:
+                self.d1_tools_pill.configure(text=" MISSING ", fg=WARN, bg=WARN_BG)
+                self.d1_tools_val.configure(text="Click 'Install Platform Tools' above", fg=WARN)
+
+            self.d1_hint_bar.configure(
+                text=f"Status: {snap.hint}",
+                fg=fg if snap.mode != "none" else TEXT_SEC,
+            )
+
+            # Log only on actual connection state transitions or manual scan
+            if manual or (self._last_mode is not None and snap.mode != self._last_mode):
+                lvl = "OK" if snap.mode in ("adb", "fastboot", "installer") else ("ERR" if snap.mode == "wrong_device" else "INFO")
+                self._append_log(lvl, f"USB Detection: {snap.headline} ({snap.detail})")
+            self._last_mode = snap.mode
+
+        def refresh_device_status(self, manual: bool = False) -> None:
+            if self._poll_inflight or self.busy:
+                return
+            self._poll_inflight = True
+
             def _scan() -> None:
-                self.orch.tools.refresh_tools()
-                fb = self.orch.tools.fastboot_devices()
-                adb = self.orch.tools.adb_devices()
-                ports = discover_serial_ports()
-                if fb:
-                    txt, col = f"● Fastboot ({fb[0]})", ACCENT
-                elif adb:
-                    txt, col = f"● Android ADB ({adb[0]})", SUCCESS
-                elif ports:
-                    txt, col = f"● USB Serial ({ports[0]})", ACCENT
-                else:
-                    txt, col = "○ No tablet detected", WARN
-                self.enqueue_call(lambda: self.dev_badge.configure(text=txt, fg=col))
+                try:
+                    snap = self.orch.tools.detect_snapshot(fb_cache=self._fb_cache)
+                    adb_p, fb_p = self.orch.tools.adb, self.orch.tools.fastboot
+                    self.enqueue_call(lambda s=snap, a=adb_p, f=fb_p, m=manual: self._apply_snapshot_to_ui(s, a, f, m))
+                finally:
+                    self._poll_inflight = False
 
             threading.Thread(target=_scan, daemon=True).start()
 
