@@ -12,3 +12,6 @@ mkosi.skeleton/boot/vmlinu*
 dualboot-apk/local.properties
 dualboot-apk/.gradle/
 dualboot-apk/**/build/
+
+__pycache__/
+*.pyc

@@ -7,8 +7,8 @@
 <p>
   <a href="https://fedoraproject.org/"><img src="https://img.shields.io/badge/Fedora-45%20aarch64-3c6eb4?style=flat-square&logo=fedora&logoColor=white&labelColor=161b22" alt="Fedora 45" /></a>
   <a href="https://github.com/Imtiaz-Official/pipa-fedora-packages"><img src="https://img.shields.io/badge/Kernel-7.1.7--pipa-2ea44f?style=flat-square&logo=linux&logoColor=white&labelColor=161b22" alt="Kernel 7.1.7" /></a>
-  <a href="https://github.com/Imtiaz-Official/pipa-fedora-builder-43/releases"><img src="https://img.shields.io/github/v/release/Imtiaz-Official/pipa-fedora-builder-43?include_prereleases&style=flat-square&label=Release&color=8957e5&labelColor=161b22" alt="Release" /></a>
-  <a href="https://github.com/Imtiaz-Official/pipa-fedora-builder-43/releases"><img src="https://img.shields.io/github/downloads/Imtiaz-Official/pipa-fedora-builder-43/total?style=flat-square&label=Downloads&color=30363d&labelColor=161b22" alt="Downloads" /></a>
+  <a href="https://github.com/Imtiaz-Official/pipa-fedora-builder-45/releases"><img src="https://img.shields.io/github/v/release/Imtiaz-Official/pipa-fedora-builder-45?include_prereleases&style=flat-square&label=Release&color=8957e5&labelColor=161b22" alt="Release" /></a>
+  <a href="https://github.com/Imtiaz-Official/pipa-fedora-builder-45/releases"><img src="https://img.shields.io/github/downloads/Imtiaz-Official/pipa-fedora-builder-45/total?style=flat-square&label=Downloads&color=30363d&labelColor=161b22" alt="Downloads" /></a>
   <a href="https://rr1111.github.io/pipa-linux-wiki"><img src="https://img.shields.io/badge/Wiki-pipa--linux-58a6ff?style=flat-square&labelColor=161b22" alt="Wiki" /></a>
 </p>
 
@@ -30,6 +30,7 @@
 
 - **Hardware-Verified Fedora 45 GNOME** — Patched `libcamera v0.7.2` SoftISP on Adreno `FD650`, `cma=384M` camera memory fix, `ibus` Wayland OSK fix, GDM rotation/scaling permissions fix, and `ssc-accel` auto-rotation.
 - **Patched `kernel-pipa` (`7.1.7`)** — Rear `ov13b10` & front `hi846` cameras, 9.5V PPS (`sc8551`) fast-charging DTOs, and `pipa-sensors` enabled out of the box ([package sources](https://github.com/Imtiaz-Official/pipa-fedora-packages)).
+- **1-Click PC Dual-Boot Wizard (`PipaDualBoot-Installer.zip`)** — Modern dark-mode desktop GUI (`Windows` / `Linux` / `macOS`) with automatic or local-file release selection, zero-TWRP RAM-only installer boot (`pipa-installer-boot.img`), automatic PC backup (`gpt_sda.bin`, `boot_a.img`, `dtbo_a.img`), visual storage split slider, and first-boot Fedora provisioning.
 - **`PipaDualBootSwitcher.apk` (`io.pipa.dualboot`)** — Rooted Android companion with a live **Partition Calculator**, **First-Boot Provisioner** (username, password, hostname, Wi-Fi), **Slot B Flasher**, `boot_a`/`dtbo_a` backup, and Quick Settings tile.
 - **Mainline `u-boot-pipa.img`** — Fixed SM8250 `TEXT_BASE=0x80000000`, UFS support, simple-framebuffer display, and Volume-button `bootmenu`.
 
@@ -68,9 +69,8 @@
 > [!NOTE]
 > Back up `boot_a.img` and `dtbo_a.img` first and **disable Android OTA updates** so OTAs do not overwrite Slot B.
 
-1. Install **`PipaDualBootSwitcher.apk`** from [Releases](https://github.com/Imtiaz-Official/pipa-fedora-builder-43/releases) on rooted Android and back up `boot_a` + `dtbo_a`.
-2. Use the in-app **Partition Size Calculator** (`repartition_twrp.sh` via temporary TWRP) to shrink `userdata` and create `linux` *(plus optional `128 MB` `esp`)*.
-3. Use **Pipa DualBoot -> Flash Slot B** (or Fastboot below) after unzipping `pipa-fedora-45-gnome-*.zip`:
+1. **Recommended (1-Click GUI Wizard):** Download **`PipaDualBoot-Installer.zip`** from [Releases](https://github.com/Imtiaz-Official/pipa-fedora-builder-45/releases), unzip, and run **`install-dualboot.bat`** (Windows) or **`./install-dualboot.sh`** (Linux/macOS). Point it to an already-downloaded Fedora release zip or let it auto-download the latest release — it handles PC backups, zero-TWRP repartitioning, flashing Slot B, and Fedora account/Wi-Fi setup.
+2. **Manual / In-App Alternative:** Install **`PipaDualBootSwitcher.apk`**, back up `boot_a` + `dtbo_a` to PC, repartition `userdata` + `linux`, and flash `pipa-fedora-45-gnome-*.zip` in-app or via Fastboot:
    ```bash
    fastboot flash boot_b boot.img
    fastboot flash linux root.img
@@ -78,7 +78,7 @@
    fastboot set_active b
    fastboot reboot
    ```
-   *(Stock image login if not configured in-app: `user` / `147147` · `root` / `fedora`.)*
+   *(Stock image login if not configured in-app/wizard: `user` / `147147` · `root` / `fedora`.)*
 
 Full guides: **[DUALBOOT.md](./DUALBOOT.md)** · **[INSTALL.md](./INSTALL.md)** · **[BUILD.md](./BUILD.md)**
 

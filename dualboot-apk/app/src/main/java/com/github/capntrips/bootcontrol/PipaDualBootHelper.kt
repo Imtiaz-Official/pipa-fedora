@@ -137,13 +137,16 @@ object PipaDualBootHelper {
             )
         }
 
-        // Round boundaries cleanly to MiB for parted compatibility
-        val udStartMB = (udStart / 1_000_000L)
-        val totalMB = (totalBytes / 1_000_000L) - 4L
-        val fedoraMB = (fedoraBytes / 1_000_000L)
-        val espMB = if (includeEsp) 134L else 0L
-        val udEndMB = totalMB - fedoraMB - espMB
-        val androidGiB = ((udEndMB - udStartMB) * 1_000_000.0) / ONE_GIB
+        // Preserve userdata's exact byte start offset so partition 33 (rescue) is never overlapped,
+        // and align new split boundaries strictly to 1 MiB (1,048,576 B) for 4096B UFS sectors.
+        val mib = 1_048_576L
+        val udStartB = udStart
+        val totalEndB = ((totalBytes - (4L * mib)) / mib) * mib
+        val fedoraB = (fedoraBytes / mib) * mib
+        val espB = if (includeEsp) 128L * mib else 0L
+        val udEndB = ((totalEndB - fedoraB - espB) / mib) * mib
+        val espEndB = udEndB + espB
+        val androidGiB = (udEndB - udStartB).toDouble() / ONE_GIB
 
         val espPartNum = pNum + 1
         val linuxPartNum = if (includeEsp) pNum + 2 else pNum + 1
@@ -151,19 +154,19 @@ object PipaDualBootHelper {
         val sb = StringBuilder()
         sb.appendLine("#!/sbin/sh")
         sb.appendLine("# Run ONLY inside TWRP/OrangeFox recovery (NOT booted Android)!")
-        sb.appendLine("# WARNING: Recreating userdata WIPES Android /data. Back up important files first.")
+        sb.appendLine("# WARNING: Recreating userdata WIPES Android /data. Copy /sdcard/Download/PipaDualBoot/ to PC FIRST!")
         sb.appendLine("set -e")
-        sb.appendLine("parted /dev/block/sda unit MB print")
+        sb.appendLine("if grep -q '/dev/block/sda$pNum ' /proc/mounts 2>/dev/null; then umount -f /data 2>/dev/null || true; fi")
+        sb.appendLine("parted /dev/block/sda unit B print")
         sb.appendLine("parted -s /dev/block/sda rm $pNum")
-        sb.appendLine("parted -s /dev/block/sda mkpart userdata ext4 ${udStartMB}MB ${udEndMB}MB")
+        sb.appendLine("parted -s /dev/block/sda mkpart userdata ext4 ${udStartB}B ${udEndB - 1L}B")
         if (includeEsp) {
-            val espEndMB = udEndMB + espMB
-            sb.appendLine("parted -s /dev/block/sda mkpart esp fat32 ${udEndMB}MB ${espEndMB}MB")
+            sb.appendLine("parted -s /dev/block/sda mkpart esp fat32 ${udEndB}B ${espEndB - 1L}B")
             sb.appendLine("parted -s /dev/block/sda set $espPartNum esp on")
-            sb.appendLine("parted -s /dev/block/sda mkpart linux ext4 ${espEndMB}MB ${totalMB}MB")
+            sb.appendLine("parted -s /dev/block/sda mkpart linux ext4 ${espEndB}B ${totalEndB - 1L}B")
             sb.appendLine("parted -s /dev/block/sda name $espPartNum esp")
         } else {
-            sb.appendLine("parted -s /dev/block/sda mkpart linux ext4 ${udEndMB}MB ${totalMB}MB")
+            sb.appendLine("parted -s /dev/block/sda mkpart linux ext4 ${udEndB}B ${totalEndB - 1L}B")
         }
         sb.appendLine("parted -s /dev/block/sda name $pNum userdata")
         sb.appendLine("parted -s /dev/block/sda name $linuxPartNum linux")

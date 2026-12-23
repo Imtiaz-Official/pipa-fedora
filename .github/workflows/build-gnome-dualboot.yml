@@ -131,6 +131,47 @@ jobs:
           name: dualboot-apk
           path: PipaDualBootSwitcher.apk
 
+  build-installer-boot:
+    needs: [build-kernel]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download patched kernel-pipa RPMs
+        uses: actions/download-artifact@v8
+        with:
+          name: local-rpms
+          path: local-rpms
+
+      - name: Build RAM-only pipa-installer-boot.img and PipaDualBoot-Installer.zip
+        run: |
+          mkdir -p out bundle
+          docker run --rm \
+            -v "$(pwd):/src" \
+            -v "$(pwd)/local-rpms:/rpms:ro" \
+            -v "$(pwd)/out:/out" \
+            fedora:45 bash -c '
+              set -euo pipefail
+              dnf install -y gcc glibc-static binutils busybox gdisk e2fsprogs dosfstools \
+                util-linux cpio zstd mkbootimg rpm
+              bash /src/installer/build-installer-boot.sh \
+                --rpm-dir /rpms \
+                --out /out/pipa-installer-boot.img
+            '
+          cp out/pipa-installer-boot.img bundle/
+          cp installer/pipa-dualboot.py installer/install-dualboot.bat installer/install-dualboot.sh bundle/
+          chmod +x bundle/install-dualboot.sh bundle/pipa-dualboot.py
+          (cd bundle && zip -r ../out/PipaDualBoot-Installer.zip .)
+          ls -lh out/
+
+      - name: Upload installer bundle artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-bundle
+          path: |
+            out/pipa-installer-boot.img
+            out/PipaDualBoot-Installer.zip
+
   build-libcamera:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -226,7 +267,7 @@ jobs:
           path: release-files/*
 
   release:
-    needs: [build-kernel, build-libcamera, build-uboot, build-dualboot-apk, build-gnome-image]
+    needs: [build-kernel, build-libcamera, build-uboot, build-dualboot-apk, build-installer-boot, build-gnome-image]
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
@@ -249,7 +290,8 @@ jobs:
           draft: false
           body: |
             Automated ARM64 CI build for Xiaomi Pad 6 (`pipa`):
-            - **Fedora 45 GNOME** (`boot-gnome.img` + full unsplit `pipa-fedora-45-gnome-*.zip`) with patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` SoftISP helpers), `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM `/var/lib/gdm` rotation permissions, and safe **Reboot to Android** launcher.
+            - **1-Click Zero-TWRP PC Dual-Boot Installer (`PipaDualBoot-Installer.zip` + `pipa-installer-boot.img`)** — Modern dark-mode GUI wizard (`install-dualboot.bat` / `install-dualboot.sh`, supports local already-downloaded releases or auto-downloading from GitHub), automatic SHA-256 verified backups (`gpt_sda.bin`, `boot_a.img`, `dtbo_a.img`), safe 1 MiB-aligned `sgdisk` repartitioning, flashing, and first-boot account/Wi-Fi provisioning — no TWRP or root required.
+            - **Fedora 45 GNOME** (`boot-gnome.img` + full unsplit `pipa-fedora-45-gnome-*.zip`) with `cma=384M` camera DMA buffer pool, patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` GPU SoftISP), `ibus`/`ibus-gtk4` Wayland OSK fix, `ssc-accel` auto-rotation udev rule & persist sensor seeding, `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM rotation permissions, and safe **Reboot to Android** launcher.
             - **Patched `kernel-pipa 7.1.7-2.pipa.fc45`** (`CONFIG_VIDEO_OV13B10=m` + V4L2 selection API, `hi846` reset sequencing fix, `nanosic-hex.patch`, 9.5V PPS `sc8551` fast-charging DTOs).
-            - **`PipaDualBootSwitcher.apk`** (`io.pipa.dualboot` — Magisk A/B switcher + partition safety checks + Boot/DTBO backup + Quick Settings tile).
+            - **`PipaDualBootSwitcher.apk`** (`io.pipa.dualboot` — Magisk/KernelSU A/B switcher + exact byte-aligned Partition Calculator + Boot/DTBO backup + Quick Settings tile).
             - **`u-boot-pipa.img`** (mainline U-Boot for `qcom/sm8250-xiaomi-pipa`, testable with `fastboot boot u-boot-pipa.img`).

@@ -137,7 +137,7 @@ fun ColumnScope.FedoraSetupContent(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Encrypted F2FS userdata cannot be shrunk while Android is booted; run the exported script inside TWRP after backing up important files.",
+            text = "Encrypted F2FS userdata cannot be shrunk while Android is booted. Copy /sdcard/Download/PipaDualBoot/ (boot_a.img, dtbo_a.img, and repartition_twrp.sh) to your PC BEFORE running in TWRP, because repartitioning erases /sdcard.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
