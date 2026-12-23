@@ -221,6 +221,15 @@ make_image() {
     if [[ -f "$image_mnt/usr/local/bin/pipa-firstboot" ]]; then
         chmod +x "$image_mnt/usr/local/bin/pipa-firstboot"
     fi
+
+    # Seed writable sensor registry directory for hexagonrpcd/SLPI accelerometer & ALS discovery
+    if [[ -d "$image_mnt/usr/share/qcom/sm8250/Xiaomi/pipa/sensors" ]]; then
+        mkdir -p "$image_mnt/mnt/vendor/persist/sensors/registry/registry"
+        cp -rn "$image_mnt/usr/share/qcom/sm8250/Xiaomi/pipa/sensors/." "$image_mnt/mnt/vendor/persist/sensors/" 2>/dev/null || true
+        if arch-chroot "$image_mnt" id fastrpc >/dev/null 2>&1; then
+            arch-chroot "$image_mnt" chown -R fastrpc:fastrpc /mnt/vendor/persist/sensors
+        fi
+    fi
     
     # echo "### SElinux labeling filesystem"
     # arch-chroot $image_mnt setfiles -F -p -c /etc/selinux/targeted/policy/policy.* -e /proc -e /sys -e /dev /etc/selinux/targeted/contexts/files/file_contexts /
