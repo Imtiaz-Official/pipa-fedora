@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+
+# Safely switch active A/B boot slot back to Slot A (Android) on Xiaomi Pad 6 (pipa).
+if ! command -v qbootctl >/dev/null 2>&1; then
+    zenity --error --text="qbootctl is not installed." 2>/dev/null || echo "qbootctl missing" >&2
+    exit 1
+fi
+
+boot_info="$(pkexec sh -c 'qbootctl -b a && qbootctl -n a' 2>/dev/null || true)"
+if [[ "$boot_info" != *"is marked bootable"* ]]; then
+    zenity --error --text="Slot A is not marked bootable ($boot_info). Refusing to switch." 2>/dev/null || true
+    exit 1
+fi
+
+if zenity --question --title="Reboot to Android" --text="Switch active boot slot to Slot A (Android) and reboot now?" 2>/dev/null; then
+    pkexec sh -c 'qbootctl -s a && systemctl reboot'
+fi

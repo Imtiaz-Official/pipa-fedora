@@ -1,10 +1,14 @@
-# Fedora Linux 44 for the Xiaomi Pad 6 (pipa)
+# Fedora Linux 45 for the Xiaomi Pad 6 (pipa)
 
 [![](https://img.shields.io/badge/Pipa%20Linux%20Wiki-8A2BE2)](https://rr1111.github.io/pipa-linux-wiki)
-[![](https://img.shields.io/badge/Releases-0000FF)](https://github.com/rr1111/pipa-fedora-builder-43/releases)
+[![](https://img.shields.io/badge/Releases-0000FF)](https://github.com/Imtiaz-Official/pipa-fedora-builder-43/releases)
 
+### Fork of [rr1111/pipa-fedora-builder-43](https://github.com/rr1111/pipa-fedora-builder-43) (originally forked from [timoxa0/pipa-fedora-builder](https://github.com/timoxa0/pipa-fedora-builder))
 
-### This is a fork of [pipa-fedora-builder](https://github.com/timoxa0/pipa-fedora-builder)
+### What This Fork Fixes (GNOME + Dual-Boot Focus)
+- **GNOME & Builder Fixes:** Updated to Fedora 45 (`Dockerfile`, `f45-backgrounds-gnome`, `papers`, `snapshot`, `libcamera` + `pipewire-plugin-libcamera`), fixed GDM `/var/lib/gdm` directory permissions (`755` + `gdm:gdm` ownership) so login rotation/scaling works, fixed `niri-install` `sudo`, fixed CI archive `split` globbing, and added safe **Reboot to Android** GNOME launcher.
+- **Patched `kernel-pipa` (`7.1.7-2.pipa.fc45`):** Enabled `CONFIG_VIDEO_OV13B10=m` (back camera) + added V4L2 selection API for `libcamera`, fixed `hi846` front-camera reset sequencing, enabled `pipa-sensors` in `pipa-metapkg`, and added 9.5V PPS (`sc8551`) fast-charging DTOs.
+- **Dual-Boot Tooling:** Includes **[PipaDualBootSwitcher](dualboot-apk/)** (`io.pipa.dualboot` APK + Quick Settings tile), **[DUALBOOT.md](DUALBOOT.md)** guide, and CI-built **`u-boot-pipa.img`** for testing U-Boot on `pipa`.
 
 ### Flavors:
 - Minimal KDE Plasma (recommended) or KDE Plasma Mobile Desktops
@@ -20,7 +24,7 @@
 	- ```tuned``` & ```tuned-ppd``` for better performance and power profiles in Gnome and KDE
 	- ```widevine-installer``` from Asahi Linux
 
-#### [Installation guide](./INSTALL.md)
+#### [Installation guide](./INSTALL.md) | [Dual-Boot guide (Android + Fedora + U-Boot)](./DUALBOOT.md)
 #### [Image building guide](./BUILD.md)
 
 ### Kernel Status:

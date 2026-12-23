@@ -1,0 +1,199 @@
+name: Build Fedora 45 GNOME + Kernel + U-Boot + DualBoot APK
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-kernel:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout Imtiaz-Official/pipa-fedora-packages
+        uses: actions/checkout@v6
+        with:
+          repository: Imtiaz-Official/pipa-fedora-packages
+          path: pkg
+
+      - name: Checkout linux-pipa (pinned 7.1.7-Stable commit)
+        uses: actions/checkout@v6
+        with:
+          repository: rr1111/linux-pipa
+          ref: 4e4b30b6533c498a2a87061e455330afa20dd3b6
+          fetch-depth: 1
+          path: linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6
+
+      - name: Prepare RPM sources tarball
+        run: |
+          mkdir -p rpmbuild/SOURCES local-rpms
+          tar --exclude=.git -czf rpmbuild/SOURCES/linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6.tar.gz linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6
+          cp pkg/kernel/* rpmbuild/SOURCES/
+
+      - name: Build patched kernel-pipa and pipa-metapkg RPMs natively on ARM64
+        run: |
+          docker run --rm \
+            -v "$(pwd)/pkg:/pkg:ro" \
+            -v "$(pwd)/rpmbuild/SOURCES:/sources:ro" \
+            -v "$(pwd)/local-rpms:/out" \
+            fedora:45 bash -c '
+              set -euo pipefail
+              dnf install -y rpm-build dnf5-plugins kmod bash coreutils tar git-core which \
+                bzip2 xz findutils m4 perl-interpreter perl-Carp perl-devel perl-generators \
+                make diffutils gawk zstd gcc binutils redhat-rpm-config hmaccalc bison flex \
+                gcc-c++ net-tools hostname bc elfutils-devel dwarves python3 python3-devel \
+                python3-pyyaml glibc-static rsync opencsd-devel openssl-devel
+              rpmbuild -bb \
+                --define "_sourcedir /sources" \
+                --define "_rpmdir /tmp/rpms" \
+                /pkg/kernel/kernel.spec
+              rpmbuild -bb \
+                --define "_sourcedir /pkg/pipa-metapkg" \
+                --define "_rpmdir /tmp/rpms" \
+                /pkg/pipa-metapkg/pipa-metapkg.spec
+              cp -v /tmp/rpms/aarch64/*.rpm /out/
+            '
+
+      - name: Upload local-rpms artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-rpms
+          path: local-rpms/*.rpm
+
+  build-uboot:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Shallow clone mainline U-Boot
+        uses: actions/checkout@v6
+        with:
+          repository: u-boot/u-boot
+          fetch-depth: 1
+          path: u-boot
+
+      - name: Build u-boot-pipa.img (SM8250 Xiaomi Pad 6)
+        run: |
+          mkdir -p out
+          docker run --rm \
+            -v "$(pwd)/u-boot:/u-boot" \
+            -v "$(pwd)/out:/out" \
+            fedora:45 bash -c '
+              set -euo pipefail
+              cd /u-boot
+              dnf install -y gcc make bison flex bc bzip2 openssl-devel gnutls-devel dtc swig \
+                python3-devel python3-setuptools python3-pyelftools mkbootimg gzip libuuid-devel
+              make qcom_defconfig qcom-phone.config
+              ./scripts/config --set-str DEFAULT_DEVICE_TREE "qcom/sm8250-xiaomi-pipa"
+              make olddefconfig
+              make -j"$(nproc)"
+              gzip -c u-boot-nodtb.bin > u-boot-nodtb.bin.gz
+              cat u-boot-nodtb.bin.gz dts/upstream/src/arm64/qcom/sm8250-xiaomi-pipa.dtb > u-boot-dtb
+              mkbootimg \
+                --header_version 0 \
+                --kernel_offset 0x00008000 \
+                --base 0x00000000 \
+                --ramdisk_offset 0x01000000 \
+                --second_offset 0x00f00000 \
+                --tags_offset 0x00000100 \
+                --pagesize 4096 \
+                --kernel u-boot-dtb \
+                -o /out/u-boot-pipa.img
+            '
+
+      - name: Upload u-boot-pipa artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: u-boot-pipa
+          path: out/u-boot-pipa.img
+
+  build-dualboot-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Build PipaDualBootSwitcher APK
+        run: |
+          cd dualboot-apk
+          chmod +x gradlew
+          ./gradlew assembleDebug --console=plain
+          cp app/build/outputs/apk/debug/app-debug.apk ../PipaDualBootSwitcher.apk
+
+      - name: Upload DualBoot APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dualboot-apk
+          path: PipaDualBootSwitcher.apk
+
+  build-gnome-image:
+    needs: [build-kernel]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download patched kernel-pipa & pipa-metapkg RPMs
+        uses: actions/download-artifact@v8
+        with:
+          name: local-rpms
+          path: local-rpms
+
+      - name: Build builder container
+        run: docker build . -t pipa-fedora-builder
+
+      - name: Build Fedora 45 GNOME image
+        run: |
+          mkdir -p images
+          docker run --privileged --rm -v "$(pwd)"/images:/build/images -v "/dev:/dev" pipa-fedora-builder gnome
+
+      - name: Prepare GNOME release assets (split if >1.8 GiB)
+        run: |
+          mkdir -p release-files
+          zip_file=$(ls -1 images/pipa-fedora-45-gnome-*.zip | head -n 1)
+          base_zip=$(basename "$zip_file")
+          img_dir="${zip_file%.zip}"
+          cp "$img_dir/boot.img" release-files/boot-gnome.img
+          size_bytes=$(stat -c%s "$zip_file")
+          if [ "$size_bytes" -gt 1900000000 ]; then
+            split -b 1200m "$zip_file" "release-files/${base_zip}_part_"
+          else
+            cp "$zip_file" "release-files/${base_zip}"
+          fi
+
+      - name: Upload GNOME image artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: gnome-image
+          path: release-files/*
+
+  release:
+    needs: [build-kernel, build-uboot, build-dualboot-apk, build-gnome-image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Get current date
+        id: date
+        run: echo "date=$(date +'%Y%m%d-%H%M')" >> $GITHUB_OUTPUT
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2.6.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: f45-gnome-${{ steps.date.outputs.date }}
+          name: Fedora 45 GNOME + DualBoot (${{ steps.date.outputs.date }})
+          files: dist/*
+          draft: false
+          body: |
+            Automated ARM64 CI build for Xiaomi Pad 6 (`pipa`):
+            - **Fedora 45 GNOME** (`boot-gnome.img` + `pipa-fedora-45-gnome*.zip*`) with `libcamera` + `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM `/var/lib/gdm` rotation permissions, and safe **Reboot to Android** launcher.
+            - **Patched `kernel-pipa 7.1.7-2.pipa.fc45`** (`CONFIG_VIDEO_OV13B10=m` + V4L2 selection API, `hi846` reset sequencing fix, `nanosic-hex.patch`, 9.5V PPS `sc8551` fast-charging DTOs).
+            - **`PipaDualBootSwitcher.apk`** (`io.pipa.dualboot` — Magisk A/B switcher + partition safety checks + Boot/DTBO backup + Quick Settings tile).
+            - **`u-boot-pipa.img`** (mainline U-Boot for `qcom/sm8250-xiaomi-pipa`, testable with `fastboot boot u-boot-pipa.img`).

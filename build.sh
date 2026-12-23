@@ -158,12 +158,9 @@ make_image() {
     rm -f $image_mnt/etc/resolv.conf
     echo "nameserver 1.1.1.1" > $image_mnt/etc/resolv.conf
 
-    echo -e '\n### Generating Initramfs'
-    arch-chroot $image_mnt dracut --force --regenerate-all --verbose
-
-    # Dirty patch: reinstalling kernel
-    echo '### Reinstalling kernel'
-    local kernel_path="$(arch-chroot $image_mnt bash -c 'find /usr/lib/modules/* -maxdepth 0 -type d')"
+    echo '### Generating Android boot image via kernel-install'
+    local kernel_path="$(arch-chroot $image_mnt bash -c 'find /usr/lib/modules/* -maxdepth 0 -type d | sort -V | tail -n 1')"
+    [[ -n "$kernel_path" ]] || { echo "ERROR: no kernel modules found in /usr/lib/modules"; exit 1; }
     arch-chroot $image_mnt kernel-install add "$(basename "$kernel_path")" "${kernel_path}/vmlinuz" --verbose
 
     echo "### Enabling system services"
@@ -194,6 +191,8 @@ make_image() {
         arch-chroot $image_mnt systemctl enable --force plasmalogin.service
     elif [[ "$mkosi_profile" == "gnome" ]]; then
         arch-chroot $image_mnt systemctl enable gdm.service
+        arch-chroot $image_mnt systemctl enable iio-sensor-proxy.service || true
+        arch-chroot $image_mnt systemctl enable hexagonrpcd-sdsp.service || true
     fi
 
     echo "### Disabling systemd-firstboot"
@@ -202,8 +201,11 @@ make_image() {
     echo "### Setting permission"
     arch-chroot $image_mnt find /etc/skel -type d -exec chmod 755 {} \;
     arch-chroot $image_mnt find /etc/skel -type f -exec chmod 644 {} \;
-    arch-chroot $image_mnt find /var/lib/gdm -type d -exec chmod 744 {} \;
+    arch-chroot $image_mnt find /var/lib/gdm -type d -exec chmod 755 {} \;
     arch-chroot $image_mnt find /var/lib/gdm -type f -exec chmod 644 {} \;
+    if arch-chroot $image_mnt id gdm >/dev/null 2>&1; then
+        arch-chroot $image_mnt chown -R gdm:gdm /var/lib/gdm
+    fi
 
     echo "### Creating default user and setting fish as their shell"
     arch-chroot $image_mnt useradd -m -G audio,video,wheel user
@@ -211,6 +213,9 @@ make_image() {
     arch-chroot $image_mnt chsh -s /bin/fish user
     arch-chroot $image_mnt chmod +x /home/user/post-install
     arch-chroot $image_mnt chmod +x /home/user/niri-install
+    if [[ -f "$image_mnt/usr/local/bin/pipa-switch-to-android" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-switch-to-android"
+    fi
     
     # echo "### SElinux labeling filesystem"
     # arch-chroot $image_mnt setfiles -F -p -c /etc/selinux/targeted/policy/policy.* -e /proc -e /sys -e /dev /etc/selinux/targeted/contexts/files/file_contexts /

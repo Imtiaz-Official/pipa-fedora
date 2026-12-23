@@ -1,4 +1,6 @@
 images
+local-rpms/*.rpm
+!local-rpms/.keep
 mkosi.rootfs
 mkosi.rootfs.manifest
 .mkosi*
@@ -7,3 +9,6 @@ mkosi.rootfs.vmlinuz
 mkosi.skeleton/usr/lib/modules/
 mkosi.skeleton/boot/dtb-*
 mkosi.skeleton/boot/vmlinu*
+dualboot-apk/local.properties
+dualboot-apk/.gradle/
+dualboot-apk/**/build/
