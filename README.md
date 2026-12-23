@@ -1,80 +1,87 @@
-# Fedora Linux 45 for the Xiaomi Pad 6 (pipa)
+# Fedora Linux 45 for the Xiaomi Pad 6 (`pipa`)
 
 [![](https://img.shields.io/badge/Pipa%20Linux%20Wiki-8A2BE2)](https://rr1111.github.io/pipa-linux-wiki)
-[![](https://img.shields.io/badge/Releases-0000FF)](https://github.com/Imtiaz-Official/pipa-fedora-builder-43/releases)
+[![](https://img.shields.io/badge/Releases-0000FF)](https://github.com/Imtiaz-Official/pipa-fedora-builder-45/releases)
 
-### Fork of [rr1111/pipa-fedora-builder-43](https://github.com/rr1111/pipa-fedora-builder-43) (originally forked from [timoxa0/pipa-fedora-builder](https://github.com/timoxa0/pipa-fedora-builder))
+Maintained by **[Imtiaz-Official](https://github.com/Imtiaz-Official)** — forked from [rr1111/pipa-fedora-builder-43](https://github.com/rr1111/pipa-fedora-builder-43) (originally by [timoxa0/pipa-fedora-builder](https://github.com/timoxa0/pipa-fedora-builder)).
 
-### What This Fork Fixes (GNOME + Dual-Boot Focus)
-- **GNOME & Builder Fixes:** Updated to Fedora 45 (`Dockerfile`, `f45-backgrounds-gnome`, `papers`, `snapshot`, `libcamera` + `pipewire-plugin-libcamera`), fixed GDM `/var/lib/gdm` directory permissions (`755` + `gdm:gdm` ownership) so login rotation/scaling works, fixed `niri-install` `sudo`, fixed CI archive `split` globbing, and added safe **Reboot to Android** GNOME launcher.
-- **Patched `kernel-pipa` (`7.1.7-2.pipa.fc45`):** Enabled `CONFIG_VIDEO_OV13B10=m` (back camera) + added V4L2 selection API for `libcamera`, fixed `hi846` front-camera reset sequencing, enabled `pipa-sensors` in `pipa-metapkg`, and added 9.5V PPS (`sc8551`) fast-charging DTOs.
-- **Dual-Boot Tooling:** Includes **[PipaDualBootSwitcher](dualboot-apk/)** (`io.pipa.dualboot` APK + Quick Settings tile), **[DUALBOOT.md](DUALBOOT.md)** guide, and CI-built **`u-boot-pipa.img`** for testing U-Boot on `pipa`.
+---
 
-### Flavors:
-- Minimal KDE Plasma (recommended) or KDE Plasma Mobile Desktops
+### What This Project Adds & Fixes (Fedora 45 GNOME + Dual-Boot)
 
-- Minimal Gnome Desktop
+- **Fedora 45 GNOME Desktop (`gnome` profile):**
+  - Updated builder, packages, and desktop stack to Fedora 45 (`f45-backgrounds-gnome`, `papers`, `snapshot`, patched `libcamera` `0.7.2` + `pipewire-plugin-libcamera`).
+  - Fixed GDM `/var/lib/gdm` ownership & permissions so the login screen applies display rotation and scaling cleanly.
+  - Added **`ibus` + `ibus-gtk4`** so GNOME Wayland's On-Screen Keyboard (`ibus-daemon`) launches cleanly instead of auto-closing.
+  - Added **`cma=384M`** on the kernel cmdline so both **Rear (`ov13b10`)** and **Front (`hi846`)** cameras allocate `DmaBufAllocator` frames reliably instead of exhausting the default `32 MB` CMA pool.
+  - Seeded `/mnt/vendor/persist/sensors/` (owned by `fastrpc:fastrpc`) and added `82-pipa-ssc-accel.rules` (`ssc-accel` on `fastrpc-*`) so `hexagonrpcd-sdsp` + `iio-sensor-proxy` expose the accelerometer for GNOME auto-rotation.
+  - Added a safe **Reboot to Android** GNOME launcher (`pipa-switch-to-android`, verifies Slot A bootability via `qbootctl -b a`).
+- **Patched `kernel-pipa` (`7.1.7-2.pipa.fc45`) & `libcamera` (`0.7.2-7.pipa.fc45`):**
+  - Source packages live in [`Imtiaz-Official/pipa-fedora-packages`](https://github.com/Imtiaz-Official/pipa-fedora-packages).
+  - Enabled `CONFIG_VIDEO_OV13B10=m` with V4L2 selection API support, fixed `hi846` front-camera reset sequencing, enabled `pipa-sensors` in `pipa-metapkg`, and included 9.5V PPS (`sc8551`) fast-charging DTOs.
+  - Added `ov13b10` and `hi846` SoftISP helpers & sensor properties to `libcamera v0.7.2` (verified on Adreno `FD650` GPU SoftISP at `24 fps` front / `30 fps` rear).
+- **Android Dual-Boot App (`PipaDualBootSwitcher.apk`, `io.pipa.dualboot`):**
+  - Forked from [`capntrips/BootControl`](https://github.com/capntrips/BootControl) and upgraded with:
+    - **Partition Size Calculator** (reads live `/sys/class/block/sda` + `userdata` geometry and exports `repartition_twrp.sh`).
+    - **First-Boot Provisioner** (`pipa-firstboot.service` + `mkfs.ext4 -O ^orphan_file,^metadata_csum_seed` so rooted Android can set Fedora username, password, hostname, autologin, timezone, and Wi-Fi before first boot).
+    - **In-App Slot B Flasher** (`boot.img`, `root.img`, and `dtbo_b` erase) + Quick Settings **Boot Fedora** tile and Android `boot_a`/`dtbo_a` backup.
+- **Mainline `u-boot-pipa.img` & Unsplit ARM64 CI Releases:**
+  - Fixed SM8250 `CONFIG_TEXT_BASE=0x80000000` (fixing blank boot hangs), tested on hardware with all 6 UFS LUNs, simple-framebuffer console, and Volume-button `bootmenu`.
+  - GitHub Actions builds full unsplit release archives natively on `ubuntu-24.04-arm` (`pipa-fedora-45-gnome-*.zip`, `boot-gnome.img`, `u-boot-pipa.img`, `PipaDualBootSwitcher.apk`, and built RPMs).
 
-- TTY with essentials
-  - No WM or DE preinstalled
-  - run ```./niri-install``` to install & set up Niri or Hyprland with DankMaterialShell and get started quickly (Keyboard & Internet connection required) 
-	
-- Common Packages:
-	- ```fish``` for a better command line experience, default for ```user```
-	- ```tuned``` & ```tuned-ppd``` for better performance and power profiles in Gnome and KDE
-	- ```widevine-installer``` from Asahi Linux
+---
 
-#### [Installation guide](./INSTALL.md) | [Dual-Boot guide (Android + Fedora + U-Boot)](./DUALBOOT.md)
-#### [Image building guide](./BUILD.md)
+### Flavors
+- **Minimal GNOME Desktop** *(actively tested & recommended for tablet + dual-boot)*
+- **Minimal KDE Plasma** / **KDE Plasma Mobile**
+- **TTY with essentials** (run `./niri-install` for Niri / Hyprland + DankMaterialShell)
+- **Common tools:** `fish` (default shell for `user`), `tuned` & `tuned-ppd`, `widevine-installer`.
 
-### Kernel Status:
-| Sleep | Speakers | Mic | WLAN | Bluetooth | (Fast) Charging | Battery Status | Hall | Display | Brightness | Touch | GPU | USB (Host/Client) | DP alt mode | UFS | Back Camera | Front Camera | Sensors | Xiaomi Keyboard | Pen | Hall Sensor
-| ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- |
-| ✅️ | ✅️ | ✅️ | ✅️ | ✅️ | ✅️ (~10w) | ✅️ | ✅️ | ✅️ | ✅️ | ✅️ | ✅️ | ✅️ | ✅️ | ✅️ | ⚠️ (sometimes) | ❌️ | ⚠️ (flaky) | ✅️ | ✅️ | ✅ |
+#### [Installation Guide](./INSTALL.md) | [Dual-Boot Guide (Android + Fedora + U-Boot)](./DUALBOOT.md) | [Image Building Guide](./BUILD.md) | [DualBoot APK Docs](./dualboot-apk/README.md)
 
-### User Notes:
-- Kernel updates are handled by dnf. The updated boot image will be flashed to the active slot
-  
-### Default Credentials:
+---
 
-- **Admin (sudo) User**
-  - Username: `user`
-  - Password: `147147`
+### Hardware Status (Verified on Xiaomi Pad 6 `pipa`)
 
-- **Root**
-  - Username: `root`
-  - Password: `fedora`
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Display (`1800x2880 @ 120Hz`) | ✅️ | `msm_dpu` + GNOME Wayland rotation/scaling |
+| GPU (`Adreno 650` / Mesa `FD650`) | ✅️ | OpenGL ES 3.2 (`Mesa 26.3.2`) + Iris V4L2 enc/dec |
+| Touchscreen & Xiaomi Pen | ✅️ | `NVTCapacitiveTouchScreen` + `NVTCapacitivePen` |
+| On-Screen Keyboard (Wayland) | ✅️ | `ibus` + `ibus-gtk4` included |
+| Speakers (`aw88261` x4) & Mics | ✅️ | PipeWire + `alsa-ucm-conf-sm8250` |
+| Wi-Fi (`ath11k_pci`) & Bluetooth | ✅️ | QCA6390 Wi-Fi 5GHz & UART Bluetooth `hci0` |
+| Back Camera (`ov13b10`) | ✅️ | ~30 fps via Adreno `FD650` SoftISP (`cma=384M`) |
+| Front Camera (`hi846`) | ✅️ | ~24 fps via Adreno `FD650` SoftISP (`cma=384M`) |
+| Auto-Rotation & Light Sensor | ✅️ | `iio-sensor-proxy` + `hexagonrpcd-sdsp` (`ssc-accel`) |
+| Charging & Battery Status | ✅️ | `upower` + USB-C `PD` / `PD_PPS` fast charging *(PC USB-A SDP is trickle-only)* |
+| UFS & Sleep | ✅️ | Full UFS 3.1; `pipa-sensor-restart` hook on wake |
 
-Change these default credentials after installation.
+### Default Credentials (Stock Image)
+- **Admin (`sudo`) user:** `user` / password `147147`
+- **Root:** `root` / password `fedora`
+- If provisioned through **Pipa DualBoot** or `/etc/pipa-firstboot.env`, your configured username, password, hostname, and Wi-Fi are applied automatically on first boot.
 
-### Issues (all flavors):
-- Front camera doesnt work, back camera might
-- Sensors may break after suspend, so they are disabled by default. To enable them install ```pipa-sensors``` and enable the ```iio-sensor-proxy``` & ```hexagonrpcd-sdsp``` services
-- To automatically restart the services and fix the sensors, install ```pipa-sensor-restart```. It takes ~10-15s after waking for the sensors to come back online (might not always work)
+### Known Notes & Tips
+- **High brightness / washed-out screen after rebooting from Linux back to HyperOS:** Press the Power button once to lock (screen off) and wake the screen — Android resets the `ktz8866` / DSI panel registers immediately.
+- **Switching cameras rapidly (`-16 Device or resource busy`):** If `libcamera` / PipeWire fails to release `/dev/media0` between front/back camera streams, run `systemctl --user restart wireplumber`.
+- Run `widevine-installer` for DRM playback in Firefox / Chromium *(Widevine CDM is neither modified nor pre-bundled)*.
+- Visit [Pipa Linux Wiki](https://rr1111.github.io/pipa-linux-wiki) for general Pad 6 Linux notes.
 
-### Tips and Tricks:
-- Run ```widevine-installer``` to install the Widevinde CDM for Firefox and Chromium based browsers, works for system packages only. **(The widevine CDM module is not altered in any way, nor is it preinstalled or distributed by me)**
-- Visit [Pipa Linux Wiki](https://rr1111.github.io/pipa-linux-wiki) for more & general Info
-- KDE Flavors: 
-	- Apply the screen rotation to plasmalogin in Settings -> Login Screen -> Apply Plasma Settings...
-- Gnome Flavor:
-	- Configure the preinstalled Gnome Rotation Extension as manual Rotation toggle
-	- Install the [GJS OSK extension](https://github.com/Vishram1123/gjs-osk) to make the Gnome OSK usable (if your enter key gets stuck, remove it)
-	- Install the [TouchUP extension](https://github.com/mityax/gnome-extension-touchup) to make the Gnome Shell more usable on a Touchscreen
+## Related Projects
+- [pipa-fedora-packages](https://github.com/Imtiaz-Official/pipa-fedora-packages) — Kernel, `libcamera`, and `pipa` RPM sources for this project
+- [postmarketOS](https://wiki.postmarketos.org/wiki/Xiaomi_Pad_6_(xiaomi-pipa)) — pmOS for `pipa`
+- [void-pipa](https://github.com/pipa-mainline/void-pipa) / [void-linux-pipa](https://github.com/userg0d/void-linux-pipa) — Void Linux for `pipa`
+- [armtix-xiaomi-pipa](https://github.com/Neo10e/armtix-xiaomi-pipa) — ARMtix for `pipa`
 
-## Related projects:
-- [postmarketOS](https://wiki.postmarketos.org/wiki/Xiaomi_Pad_6_(xiaomi-pipa)) - pmOS for pipa
-- [void-pipa](https://github.com/pipa-mainline/void-pipa) - Void Linux for pipa (EOL?)
-- [void-linux-pipa](https://github.com/userg0d/void-linux-pipa) - Another Void Linux for pipa
-- [pipa-alarm](https://t.me/pipa_mainline/32978) - alarm (Arch Linux ARM) for pipa
-- [armtix-xiaomi-pipa](https://github.com/Neo10e/armtix-xiaomi-pipa) - ARMtix (Artix Linux ARM) for pipa
+## Credits & Contributions
+- **[Imtiaz-Official](https://github.com/Imtiaz-Official)** — Fedora 45 GNOME fork & CI pipeline (`build-gnome-dualboot.yml`), `cma=384M` camera fix, `libcamera` `0.7.2` SoftISP `ov13b10`/`hi846` patches, `ibus` OSK fix, `ssc-accel` + `/mnt/vendor/persist/sensors/` auto-rotation fix, SM8250 U-Boot `TEXT_BASE` fix, `pipa-firstboot.service`, and `PipaDualBootSwitcher` (`Partition Calculator`, `First-Boot Config`, and `In-App Flasher`).
+- **[rr1111](https://github.com/rr1111/pipa-fedora-builder-43)** — Fedora 43 base fork, `kernel-pipa`, `pipa-sound-conf`, and `pipa-linux-wiki`.
+- **[timoxa0](https://github.com/timoxa0/pipa-fedora-builder)** — Original `pipa-fedora-builder` scripts.
+- **[capntrips](https://github.com/capntrips/BootControl)** — Upstream `BootControl` Android base for `PipaDualBootSwitcher`.
+- **[Pocketblue](https://github.com/pocketblue)** — COPR repos (`libssc`, `hexagonrpc`, `qbootctl`, `bootmac`, UCM packages).
+- **[pipa-mainline](https://github.com/pipa-mainline/linux)** — Mainline Xiaomi Pad 6 kernel port (`adomerle`, `V1p0ll`, `Lukapanio`, `domin746826`, and contributors).
+- **[nik012003](https://github.com/nik012003/nabu-fedora-builder)** — Original `nabu-fedora-builder` foundation.
+- **[Fedora Linux](https://www.fedoraproject.org)** — Upstream OS packages.
 
-## Credits:
-- [Pocketblue](https://github.com/pocketblue) for COPR Repos, packages & their awesome work
-- [pipa-fedora-builder](https://github.com/timoxa0/pipa-fedora-builder) original scripts this is forked from, by timoxa0 (thanks!!!)
-- [nabu-fedora-builder](https://github.com/nik012003/nabu-fedora-builder) original original scripts
-- [Kernel port](https://github.com/pipa-mainline/linux) by adomerle, V1p0ll, Lukapanio, domin746826 and others
-- [Void templates](https://github.com/pipa-mainline/void-pipa) by adomerle
-- [Fedora Linux](https://www.fedoraproject.org)
-
-This project is not associated with Fedora Linux or RedHat!
+*This project is not affiliated with Fedora Linux, Red Hat, or Xiaomi.*

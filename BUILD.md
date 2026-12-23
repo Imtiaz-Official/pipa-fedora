@@ -1,39 +1,42 @@
-# Building images
+# Building Fedora Images (`pipa-fedora-builder-45`)
 
-### Clone into this repo
+## Automated GitHub Actions Build (Recommended)
 
+Run the **`Build Fedora 45 GNOME + Kernel + U-Boot + DualBoot APK`** workflow (`workflow_dispatch` in `.github/workflows/build-gnome-dualboot.yml`) on `ubuntu-24.04-arm`. It builds:
+- `kernel-pipa` + `libcamera` + `pipa-metapkg` RPMs from [`Imtiaz-Official/pipa-fedora-packages`](https://github.com/Imtiaz-Official/pipa-fedora-packages)
+- `u-boot-pipa.img` (`TEXT_BASE=0x80000000`)
+- `PipaDualBootSwitcher.apk` (`dualboot-apk/`)
+- Full Fedora 45 GNOME `root.img` + `boot.img` zip archive and publishes them as a GitHub Release.
+
+---
+
+## Local Docker Build
+
+### 1. Clone the Repository
+```bash
+git clone https://github.com/Imtiaz-Official/pipa-fedora-builder-45
+cd pipa-fedora-builder-45
 ```
-git clone https://github.com/rr1111/pipa-fedora-builder-43
-cd pipa-fedora-builder-43
+
+### 2. Build the Builder Container
+```bash
+docker build -t 'pipa-fedora-builder-45' .
 ```
 
-### Build the docker container
-
+### 3. Run the Image Build
+```bash
+docker run --privileged --rm -v "$(pwd)"/images:/build/images -v "/dev:/dev" pipa-fedora-builder-45 <desktop-arg>
 ```
-docker build -t 'pipa-fedora-builder' . 
-```
+Replace `<desktop-arg>` with one of:
+- `gnome` *(Fedora 45 Minimal GNOME — tested on hardware)*
+- `plasma` *(default if omitted or unrecognized)*
+- `plasma-mobile`
+- `tty`
+- `custom` *(uses `mkosi.profiles/custom.conf`)*
 
-### Run the container with privleges
-- To build the minimal Desktop images:
-```
-docker run --privileged --rm -v "$(pwd)"/images:/build/images -v "/dev:/dev" pipa-fedora-builder <desktop-arg>
-```
-replace ```<desktop-arg>``` with the flavor of your choice:
-```tty```, ```gnome```, ```plasma```, ```plasma-mobile```
-
-Remove ```-rm``` if you want to keep the container after running 
-
-If you dont pass a desktop arg to the container or pass an invalid one, it will default to ```plasma```!
-
-[Installation guide](./INSTALL.md)
-
-### Building custom images
-- add your packages in mkosi.profiles/custom.conf
-- or use a group like ```@cosmic-desktop-environment```
-- pass ```custom``` as desktop argument
-- see what happens, if all packages properly enable their services, it should work
+See [INSTALL.md](./INSTALL.md) and [DUALBOOT.md](./DUALBOOT.md) for flashing instructions.
 
 ### Building Notes
-
-- takes ~20 minutes on my mid end laptop, so be patient when building
-- ```qemu-user-static``` is also needed if youre building the image on a ```non-aarch64``` system  
+- Building takes ~20–30 minutes depending on hardware and network speed.
+- `qemu-user-static` (binfmt_misc `aarch64`) is required when building on an `x86_64` host.
+- `mkfs.ext4` disables `orphan_file` and `metadata_csum_seed` (`-O ^orphan_file,^metadata_csum_seed`) so rooted Android 4.19 kernels can also mount `linux` RW for first-boot provisioning.
