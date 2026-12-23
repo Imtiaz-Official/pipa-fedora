@@ -41,4 +41,10 @@
     <string name="reboot_bootloader">Reboot to Bootloader</string>
     <string name="reboot_download">Reboot to Download</string>
     <string name="reboot_edl">Reboot to EDL</string>
+    <string name="open_fedora_setup">Fedora Size, ID/Pass &amp; Flasher</string>
+    <string name="size_calculator_title">Partition Size Calculator</string>
+    <string name="account_setup_title">Fedora ID, Password &amp; Wi-Fi</string>
+    <string name="inapp_flasher_title">In-App Slot B Flasher</string>
+    <string name="apply_account_only">Write Account Config to Linux Partition</string>
+    <string name="flash_fedora_slot_b">Flash Fedora Zip to Slot B &amp; Linux</string>
 </resources>

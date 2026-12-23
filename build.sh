@@ -135,7 +135,8 @@ make_image() {
 
     ###### create rootfs filesystem on root.img ######
     echo '### Creating rootfs ext4 filesystem on root.img '
-    MKE2FS_DEVICE_PHYS_SECTSIZE=4096 MKE2FS_DEVICE_SECTSIZE=4096 mkfs.ext4 -U "$ROOTFS_UUID" -L 'fedora_pipa' "$image_dir/$image_name/root.img"
+    # Disable orphan_file/metadata_csum_seed so Android 4.19 kernels can also mount ext4 rw for firstboot provisioning
+    MKE2FS_DEVICE_PHYS_SECTSIZE=4096 MKE2FS_DEVICE_SECTSIZE=4096 mkfs.ext4 -O ^orphan_file,^metadata_csum_seed -U "$ROOTFS_UUID" -L 'fedora_pipa' "$image_dir/$image_name/root.img"
 
     echo '### Loop mounting root.img'
     mount -o loop "$image_dir/$image_name/root.img" "$image_mnt"
@@ -178,6 +179,7 @@ make_image() {
     arch-chroot $image_mnt systemctl enable tuned.service
     # echo "### DEBUG: tuned-ppd.service"
     arch-chroot $image_mnt systemctl enable tuned-ppd.service
+    arch-chroot $image_mnt systemctl enable pipa-firstboot.service || true
     echo "### Setting default systemd target"
     if [[ -n "$mkosi_profile" ]]; then
         arch-chroot "$image_mnt" systemctl set-default graphical.target
@@ -215,6 +217,9 @@ make_image() {
     arch-chroot $image_mnt chmod +x /home/user/niri-install
     if [[ -f "$image_mnt/usr/local/bin/pipa-switch-to-android" ]]; then
         chmod +x "$image_mnt/usr/local/bin/pipa-switch-to-android"
+    fi
+    if [[ -f "$image_mnt/usr/local/bin/pipa-firstboot" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-firstboot"
     fi
     
     # echo "### SElinux labeling filesystem"

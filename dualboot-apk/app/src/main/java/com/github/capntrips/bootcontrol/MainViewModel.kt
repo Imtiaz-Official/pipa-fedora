@@ -25,11 +25,14 @@ class MainViewModel(
     val reboot: RebootViewModel
 
     private val _isRefreshing: MutableStateFlow<Boolean> = MutableStateFlow(false)
+    private val _flashProgress: MutableStateFlow<FlashProgress?> = MutableStateFlow(null)
     private lateinit var _uiState: MutableStateFlow<DeviceState>
     private var _error: String? = null
 
     val isRefreshing: StateFlow<Boolean>
         get() = _isRefreshing.asStateFlow()
+    val flashProgress: StateFlow<FlashProgress?>
+        get() = _flashProgress.asStateFlow()
     val uiState: StateFlow<DeviceState>
         get() = _uiState.asStateFlow()
     val hasError: Boolean
@@ -131,6 +134,44 @@ class MainViewModel(
         launch {
             val (ok, msg) = PipaDualBootHelper.backupBootAndDtbo()
             log(context, if (ok) msg else "Backup failed: $msg", shouldThrow = false)
+            uiState.value.refresh()
+        }
+    }
+
+    fun exportRepartitionScript(context: Context, script: String) {
+        launch {
+            val (_, msg) = PipaDualBootHelper.exportRepartitionScript(script)
+            log(context, msg, shouldThrow = false)
+        }
+    }
+
+    fun applyFirstBootConfig(context: Context, config: PipaProvisionConfig) {
+        launch {
+            val (_, msg) = PipaDualBootHelper.writeFirstBootConfig(config)
+            log(context, msg, shouldThrow = false)
+        }
+    }
+
+    fun flashFedora(
+        context: Context,
+        zipPath: String?,
+        zipUri: android.net.Uri?,
+        clearDtboB: Boolean,
+        config: PipaProvisionConfig,
+        applyFirstBoot: Boolean
+    ) {
+        launch {
+            val (ok, msg) = PipaDualBootHelper.flashFedoraFromZip(
+                context = context,
+                zipPath = zipPath,
+                zipUri = zipUri,
+                clearDtboB = clearDtboB,
+                config = config,
+                applyFirstBoot = applyFirstBoot,
+                onProgress = { progress -> _flashProgress.value = progress }
+            )
+            log(context, if (ok) msg else "Flash error: $msg", shouldThrow = false)
+            _flashProgress.value = null
             uiState.value.refresh()
         }
     }

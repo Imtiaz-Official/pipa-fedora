@@ -1,0 +1,95 @@
+#!/bin/bash
+set -euo pipefail
+
+ENV_FILE="/etc/pipa-firstboot.env"
+[ -f "$ENV_FILE" ] || exit 0
+
+# Load configuration written by Pipa DualBoot Android app
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+
+TARGET_USER="user"
+
+if [[ -n "${PIPA_USERNAME:-}" ]] && [[ "$PIPA_USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    if [[ "$PIPA_USERNAME" != "user" ]] && id "user" >/dev/null 2>&1 && ! id "$PIPA_USERNAME" >/dev/null 2>&1; then
+        usermod -l "$PIPA_USERNAME" -d "/home/$PIPA_USERNAME" -m user
+        if getent group user >/dev/null 2>&1; then
+            groupmod -n "$PIPA_USERNAME" user || true
+        fi
+        TARGET_USER="$PIPA_USERNAME"
+    elif id "$PIPA_USERNAME" >/dev/null 2>&1; then
+        TARGET_USER="$PIPA_USERNAME"
+    fi
+fi
+
+if [[ -n "${PIPA_PASSWORD:-}" ]] && id "$TARGET_USER" >/dev/null 2>&1; then
+    printf '%s:%s\n' "$TARGET_USER" "$PIPA_PASSWORD" | chpasswd
+fi
+
+if [[ -n "${PIPA_ROOT_PASSWORD:-}" ]]; then
+    printf 'root:%s\n' "$PIPA_ROOT_PASSWORD" | chpasswd
+fi
+
+if [[ -n "${PIPA_HOSTNAME:-}" ]] && [[ "$PIPA_HOSTNAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$ ]]; then
+    printf '%s\n' "$PIPA_HOSTNAME" > /etc/hostname
+    hostname "$PIPA_HOSTNAME" || true
+fi
+
+if [[ -n "${PIPA_TIMEZONE:-}" ]] && [[ -e "/usr/share/zoneinfo/$PIPA_TIMEZONE" ]]; then
+    ln -sf "/usr/share/zoneinfo/$PIPA_TIMEZONE" /etc/localtime
+fi
+
+if [[ "${PIPA_AUTOLOGIN:-0}" == "1" ]] && [[ -d /etc/gdm ]]; then
+    cat > /etc/gdm/custom.conf <<EOF
+[daemon]
+AutomaticLoginEnable=True
+AutomaticLogin=${TARGET_USER}
+
+[security]
+
+[xdmcp]
+
+[chooser]
+
+[debug]
+EOF
+fi
+
+if [[ -n "${PIPA_WIFI_SSID:-}" ]] && command -v nmcli >/dev/null 2>&1; then
+    mkdir -p /etc/NetworkManager/system-connections
+    CONN_UUID="$(cat /proc/sys/kernel/random/uuid)"
+    CONN_FILE="/etc/NetworkManager/system-connections/pipa-firstboot-wifi.nmconnection"
+    {
+        echo "[connection]"
+        echo "id=${PIPA_WIFI_SSID}"
+        echo "uuid=${CONN_UUID}"
+        echo "type=wifi"
+        echo "autoconnect=true"
+        echo ""
+        echo "[wifi]"
+        echo "mode=infrastructure"
+        echo "ssid=${PIPA_WIFI_SSID}"
+        echo ""
+        if [[ -n "${PIPA_WIFI_PASS:-}" ]]; then
+            echo "[wifi-security]"
+            echo "key-mgmt=wpa-psk"
+            echo "psk=${PIPA_WIFI_PASS}"
+            echo ""
+        fi
+        echo "[ipv4]"
+        echo "method=auto"
+        echo ""
+        echo "[ipv6]"
+        echo "method=auto"
+    } > "$CONN_FILE"
+    chmod 600 "$CONN_FILE"
+fi
+
+# Ensure root filesystem fills the target partition
+ROOT_DEV="$(findmnt -no SOURCE / || true)"
+if [[ -n "$ROOT_DEV" ]] && [[ -b "$ROOT_DEV" ]]; then
+    resize2fs "$ROOT_DEV" || true
+fi
+
+# Wipe secrets once applied
+rm -f "$ENV_FILE"

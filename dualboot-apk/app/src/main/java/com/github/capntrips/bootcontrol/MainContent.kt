@@ -89,6 +89,15 @@ fun ColumnScope.MainContent(
         ) {
             Text(stringResource(R.string.backup_boot))
         }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(4.dp),
+            enabled = !isRefreshing,
+            onClick = { navController.navigate("fedora_setup") }
+        ) {
+            Text(stringResource(R.string.open_fedora_setup))
+        }
     }
     Spacer(Modifier.height(16.dp))
     SlotCard(

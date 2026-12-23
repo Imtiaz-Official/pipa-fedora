@@ -131,6 +131,11 @@ class MainActivity : ComponentActivity() {
                                     RebootContent(rebootViewModel)
                                 }
                             }
+                            composable("fedora_setup") {
+                                RefreshableScreen(viewModel!!, navController, swipeEnabled = true) {
+                                    FedoraSetupContent(viewModel!!)
+                                }
+                            }
                             composable("error/{error}") { backStackEntry ->
                                 val error = backStackEntry.arguments?.getString("error")
                                 ErrorScreen(error!!)
