@@ -1648,8 +1648,11 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
 
     root = tk.Tk()
     root.title(f"{APP_TITLE} — Xiaomi Pad 6 (pipa)")
-    root.geometry("1120x780")
-    root.minsize(980, 680)
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    win_w = max(840, min(1120, sw - 60))
+    win_h = max(600, min(760, sh - 80))
+    root.geometry(f"{win_w}x{win_h}")
+    root.minsize(820, 560)
     root.configure(bg=BG)
     _enable_windows_dark_titlebar(root)
 
@@ -1666,7 +1669,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         background=ACCENT,
         foreground="#04111D",
         font=FONT_BOLD,
-        padding=(16, 8),
+        padding=(12, 6),
         borderwidth=0,
     )
     style.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("disabled", "#1E293B")], foreground=[("disabled", MUTED)])
@@ -1674,8 +1677,8 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         "Secondary.TButton",
         background=CARD_ALT,
         foreground=TEXT,
-        font=FONT_UI,
-        padding=(13, 7),
+        font=FONT_SMALL,
+        padding=(10, 6),
         borderwidth=1,
         bordercolor=BORDER_LIGHT,
     )
@@ -1685,10 +1688,18 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         background=DANGER,
         foreground="#FFFFFF",
         font=FONT_BOLD,
-        padding=(14, 8),
+        padding=(12, 6),
         borderwidth=0,
     )
     style.map("Danger.TButton", background=[("active", "#DC2626"), ("disabled", "#334155")])
+    style.configure(
+        "Dark.Vertical.TScrollbar",
+        background=CARD_ALT,
+        troughcolor=BG,
+        bordercolor=BG,
+        arrowcolor=MUTED,
+        relief="flat",
+    )
     style.configure(
         "Horizontal.TProgressbar",
         troughcolor=INPUT_BG,
@@ -1824,17 +1835,22 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             )
 
         def _make_card(self, parent: tk.Widget, title: str, subtitle: str = "", right_widget_fn: Optional[Callable[[tk.Frame], None]] = None) -> tk.Frame:
-            card = tk.Frame(parent, bg=CARD_BG, padx=18, pady=14, highlightbackground=BORDER, highlightthickness=1)
-            card.pack(fill="x", pady=(0, 12))
+            card = tk.Frame(parent, bg=CARD_BG, padx=16, pady=12, highlightbackground=BORDER, highlightthickness=1)
+            card.pack(fill="x", pady=(0, 10))
             hdr = tk.Frame(card, bg=CARD_BG)
             hdr.pack(fill="x", pady=(0, 6 if subtitle else 8))
+            hdr.columnconfigure(0, weight=1)
             left = tk.Frame(hdr, bg=CARD_BG)
-            left.pack(side="left", fill="x", expand=True)
-            tk.Label(left, text=title, bg=CARD_BG, fg=TEXT, font=FONT_H2).pack(anchor="w")
+            left.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+            tk.Label(left, text=title, bg=CARD_BG, fg=TEXT, font=FONT_H2, anchor="w").pack(fill="x")
             if subtitle:
-                tk.Label(left, text=subtitle, bg=CARD_BG, fg=MUTED, font=FONT_SMALL, wraplength=660, justify="left").pack(anchor="w", pady=(2, 0))
+                sub_lbl = tk.Label(left, text=subtitle, bg=CARD_BG, fg=MUTED, font=FONT_SMALL, justify="left", anchor="w", wraplength=520)
+                sub_lbl.pack(fill="x", pady=(2, 0))
+                left.bind("<Configure>", lambda e, l=sub_lbl: l.configure(wraplength=max(260, e.width - 6)))
             if right_widget_fn:
-                right_widget_fn(hdr)
+                rbox = tk.Frame(hdr, bg=CARD_BG)
+                rbox.grid(row=0, column=1, sticky="ne")
+                right_widget_fn(rbox)
             return card
 
         def _styled_entry(self, parent: tk.Widget, textvariable: tk.StringVar, show: str = "", width: int = 0) -> tk.Entry:
@@ -1854,20 +1870,20 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             main.pack(fill="both", expand=True)
 
             # Left Sidebar
-            sidebar = tk.Frame(main, bg=SIDEBAR_BG, width=258)
+            sidebar = tk.Frame(main, bg=SIDEBAR_BG, width=236)
             sidebar.pack(side="left", fill="y")
             sidebar.pack_propagate(False)
             tk.Frame(main, bg=BORDER, width=1).pack(side="left", fill="y")
 
-            brand = tk.Frame(sidebar, bg=SIDEBAR_BG, padx=18, pady=18)
+            brand = tk.Frame(sidebar, bg=SIDEBAR_BG, padx=16, pady=14)
             brand.pack(fill="x")
             title_row = tk.Frame(brand, bg=SIDEBAR_BG)
             title_row.pack(fill="x")
-            tk.Label(title_row, text="PIPA", bg=SIDEBAR_BG, fg=TEXT, font=(UI_FAMILY, 14, "bold")).pack(side="left")
-            tk.Label(title_row, text=" DUALBOOT", bg=SIDEBAR_BG, fg=ACCENT, font=(UI_FAMILY, 14, "bold")).pack(side="left")
-            ver_pill = tk.Label(title_row, text=f"v{APP_VERSION}", bg=CARD_ALT, fg=MUTED, font=FONT_XS_BOLD, padx=6, pady=1)
-            ver_pill.pack(side="right", pady=2)
-            tk.Label(brand, text="Xiaomi Pad 6 · Fedora 45 GNOME", bg=SIDEBAR_BG, fg=MUTED, font=FONT_XS).pack(anchor="w", pady=(3, 0))
+            tk.Label(title_row, text="PIPA", bg=SIDEBAR_BG, fg=TEXT, font=(UI_FAMILY, 12, "bold")).pack(side="left")
+            tk.Label(title_row, text=" DUALBOOT", bg=SIDEBAR_BG, fg=ACCENT, font=(UI_FAMILY, 12, "bold")).pack(side="left")
+            ver_pill = tk.Label(title_row, text=f"v{APP_VERSION}", bg=CARD_ALT, fg=MUTED, font=FONT_XS_BOLD, padx=5, pady=1)
+            ver_pill.pack(side="right", pady=1)
+            tk.Label(brand, text="Xiaomi Pad 6 · Fedora 45", bg=SIDEBAR_BG, fg=MUTED, font=FONT_XS).pack(anchor="w", pady=(2, 0))
 
             tk.Frame(sidebar, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(0, 8))
 
@@ -1931,53 +1947,42 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             right.pack(side="left", fill="both", expand=True)
 
             # Top Telemetry Header Strip
-            top_bar = tk.Frame(right, bg=HEADER_BG, padx=24, pady=12)
-            top_bar.pack(fill="x")
-            tk.Frame(right, bg=BORDER, height=1).pack(fill="x")
+            top_bar = tk.Frame(right, bg=HEADER_BG, padx=20, pady=10)
+            top_bar.pack(fill="x", side="top")
+            top_bar.columnconfigure(0, weight=1)
+            tk.Frame(right, bg=BORDER, height=1).pack(fill="x", side="top")
 
             top_left = tk.Frame(top_bar, bg=HEADER_BG)
-            top_left.pack(side="left", fill="x", expand=True)
-            self.hdr_step_title = tk.Label(top_left, text="Step 1 · Device & Release Files", bg=HEADER_BG, fg=TEXT, font=FONT_H1)
+            top_left.grid(row=0, column=0, sticky="w", padx=(0, 12))
+            self.hdr_step_title = tk.Label(top_left, text="Step 1 · Device & Files", bg=HEADER_BG, fg=TEXT, font=FONT_H1)
             self.hdr_step_title.pack(anchor="w")
             self.hdr_step_sub = tk.Label(top_left, text="Connect your Xiaomi Pad 6 and select or download Fedora 45 GNOME", bg=HEADER_BG, fg=MUTED, font=FONT_SMALL)
             self.hdr_step_sub.pack(anchor="w")
 
             pills_box = tk.Frame(top_bar, bg=HEADER_BG)
-            pills_box.pack(side="right", pady=4)
+            pills_box.grid(row=0, column=1, sticky="e")
             self.chip_adb = self._pill(pills_box, "ADB: OFF", MUTED, CARD_ALT)
-            self.chip_adb.pack(side="left", padx=3)
+            self.chip_adb.pack(side="left", padx=2)
             self.chip_fb = self._pill(pills_box, "FASTBOOT: OFF", MUTED, CARD_ALT)
-            self.chip_fb.pack(side="left", padx=3)
+            self.chip_fb.pack(side="left", padx=2)
             self.chip_ser = self._pill(pills_box, "SERIAL: OFF", MUTED, CARD_ALT)
-            self.chip_ser.pack(side="left", padx=(3, 0))
+            self.chip_ser.pack(side="left", padx=(2, 0))
 
-            # Page Container
-            self.pages_container = tk.Frame(right, bg=BG, padx=24, pady=16)
-            self.pages_container.pack(fill="both", expand=True)
+            # Pack bottom navigation/progress & console FIRST so they NEVER clip on small/minimized windows!
+            self.bottom_bar = tk.Frame(right, bg=SIDEBAR_BG, padx=20, pady=9, highlightbackground=BORDER, highlightthickness=1)
+            self.bottom_bar.pack(fill="x", side="bottom")
 
-            self.pages = [
-                self._build_step1_device_release(),
-                self._build_step2_backup(),
-                self._build_step3_storage(),
-                self._build_step4_account(),
-                self._build_step5_flash(),
-            ]
-
-            # Bottom Footer (Progress + Nav)
-            bottom = tk.Frame(right, bg=SIDEBAR_BG, padx=22, pady=10, highlightbackground=BORDER, highlightthickness=1)
-            bottom.pack(fill="x", side="bottom")
-
-            prog_row = tk.Frame(bottom, bg=SIDEBAR_BG)
-            prog_row.pack(fill="x", pady=(0, 6))
+            prog_row = tk.Frame(self.bottom_bar, bg=SIDEBAR_BG)
+            prog_row.pack(fill="x", pady=(0, 5))
             self.status_label = tk.Label(prog_row, text="Ready.", bg=SIDEBAR_BG, fg=TEXT_SEC, font=FONT_SMALL, anchor="w")
             self.status_label.pack(side="left", fill="x", expand=True)
             self.pct_label = tk.Label(prog_row, text="", bg=SIDEBAR_BG, fg=ACCENT, font=FONT_XS_BOLD)
             self.pct_label.pack(side="right")
 
-            self.progress_bar = ttk.Progressbar(bottom, mode="determinate", style="Horizontal.TProgressbar")
-            self.progress_bar.pack(fill="x", pady=(0, 8))
+            self.progress_bar = ttk.Progressbar(self.bottom_bar, mode="determinate", style="Horizontal.TProgressbar")
+            self.progress_bar.pack(fill="x", pady=(0, 7))
 
-            nav_row = tk.Frame(bottom, bg=SIDEBAR_BG)
+            nav_row = tk.Frame(self.bottom_bar, bg=SIDEBAR_BG)
             nav_row.pack(fill="x")
             self.log_visible = tk.BooleanVar(value=True)
             tk.Checkbutton(
@@ -2000,13 +2005,13 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.btn_next = ttk.Button(nav_row, text="Next  →", style="Accent.TButton", command=self.next_step)
             self.btn_next.pack(side="right")
 
-            # Collapsible Console Drawer
-            self.log_frame = tk.Frame(right, bg=LOG_BG, height=118, highlightbackground=BORDER, highlightthickness=1)
-            self.log_frame.pack(fill="x", side="bottom", padx=22, pady=(0, 6))
+            # Collapsible Console Drawer (packed BEFORE scroll workspace so height stays pinned)
+            self.log_frame = tk.Frame(right, bg=LOG_BG, height=92, highlightbackground=BORDER, highlightthickness=1)
+            self.log_frame.pack(fill="x", side="bottom", padx=20, pady=(0, 6))
             self.log_frame.pack_propagate(False)
             self.log_text = tk.Text(
                 self.log_frame, bg=LOG_BG, fg=TEXT, font=FONT_MONO, relief="flat",
-                wrap="word", state="disabled", padx=10, pady=6
+                wrap="word", state="disabled", padx=10, pady=5
             )
             self.log_text.pack(fill="both", expand=True)
             self.log_text.tag_configure("INFO", foreground="#94A3B8")
@@ -2014,11 +2019,55 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.log_text.tag_configure("WARN", foreground=WARN)
             self.log_text.tag_configure("ERR", foreground=DANGER)
 
+            # Scrollable Page Viewport (fills remaining center area cleanly)
+            self.scroll_wrap = tk.Frame(right, bg=BG)
+            self.scroll_wrap.pack(fill="both", expand=True)
+            self.page_canvas = tk.Canvas(self.scroll_wrap, bg=BG, highlightthickness=0, bd=0)
+            self.page_vbar = ttk.Scrollbar(
+                self.scroll_wrap, orient="vertical", command=self.page_canvas.yview,
+                style="Dark.Vertical.TScrollbar"
+            )
+            self.page_canvas.configure(yscrollcommand=self.page_vbar.set)
+            self.page_vbar.pack(side="right", fill="y")
+            self.page_canvas.pack(side="left", fill="both", expand=True)
+
+            self.pages_container = tk.Frame(self.page_canvas, bg=BG, padx=20, pady=12)
+            self._canvas_win = self.page_canvas.create_window((0, 0), window=self.pages_container, anchor="nw")
+
+            def _sync_scroll(_e=None) -> None:
+                self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all"))
+
+            def _sync_width(e) -> None:
+                self.page_canvas.itemconfigure(self._canvas_win, width=e.width)
+
+            self.pages_container.bind("<Configure>", _sync_scroll)
+            self.page_canvas.bind("<Configure>", _sync_width)
+
+            def _on_wheel(e) -> None:
+                # Only scroll if content overflows viewport
+                first, last = self.page_canvas.yview()
+                if first <= 0.0 and last >= 1.0:
+                    return
+                if platform.system() == "Darwin":
+                    self.page_canvas.yview_scroll(int(-1 * e.delta), "units")
+                else:
+                    self.page_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+
+            root.bind_all("<MouseWheel>", _on_wheel)
+
+            self.pages = [
+                self._build_step1_device_release(),
+                self._build_step2_backup(),
+                self._build_step3_storage(),
+                self._build_step4_account(),
+                self._build_step5_flash(),
+            ]
+
             self.show_step(0)
 
         def _toggle_log(self) -> None:
             if self.log_visible.get():
-                self.log_frame.pack(fill="x", side="bottom", padx=22, pady=(0, 6))
+                self.log_frame.pack(fill="x", side="bottom", padx=20, pady=(0, 6), before=self.scroll_wrap)
             else:
                 self.log_frame.pack_forget()
 
@@ -2048,69 +2097,72 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             dcard = self._make_card(
                 page,
                 "Tablet Connection & USB Diagnostics",
-                "Real-time detection across Android ADB, Fastboot Bootloader, and Zero-TWRP USB Serial (ignores Bluetooth COM ports).",
+                "Real-time detection for Android ADB, Fastboot Bootloader, and Zero-TWRP USB Serial.",
                 right_widget_fn=lambda hdr: ttk.Button(
-                    hdr, text="Install Platform Tools", style="Secondary.TButton", command=self.on_install_tools
+                    hdr, text="Install Tools", style="Secondary.TButton", command=self.on_install_tools
                 ).pack(side="right"),
             )
 
             diag_grid = tk.Frame(dcard, bg=CARD_BG)
             diag_grid.pack(fill="x", pady=(2, 6))
-            diag_grid.columnconfigure(0, weight=1)
-            diag_grid.columnconfigure(1, weight=1)
+            diag_grid.columnconfigure(0, weight=1, uniform="diag")
+            diag_grid.columnconfigure(1, weight=1, uniform="diag")
 
             def _diag_tile(col: int, row: int, label: str) -> Tuple[tk.Label, tk.Label]:
-                box = tk.Frame(diag_grid, bg=INPUT_BG, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
-                box.grid(row=row, column=col, sticky="ew", padx=(0 if col == 0 else 6, 6 if col == 0 else 0), pady=4)
+                box = tk.Frame(diag_grid, bg=INPUT_BG, padx=10, pady=7, highlightbackground=BORDER, highlightthickness=1)
+                box.grid(row=row, column=col, sticky="ew", padx=(0 if col == 0 else 5, 5 if col == 0 else 0), pady=3)
                 top = tk.Frame(box, bg=INPUT_BG)
                 top.pack(fill="x")
                 tk.Label(top, text=label, bg=INPUT_BG, fg=MUTED, font=FONT_XS_BOLD).pack(side="left")
                 pill = self._pill(top, "WAITING", MUTED, CARD_ALT)
                 pill.pack(side="right")
                 val = tk.Label(box, text="Not detected", bg=INPUT_BG, fg=TEXT_SEC, font=FONT_SMALL, anchor="w")
-                val.pack(fill="x", pady=(4, 0))
+                val.pack(fill="x", pady=(3, 0))
                 return pill, val
 
             self.d1_adb_pill, self.d1_adb_val = _diag_tile(0, 0, "ANDROID (ADB)")
             self.d1_fb_pill, self.d1_fb_val = _diag_tile(1, 0, "FASTBOOT BOOTLOADER")
-            self.d1_ser_pill, self.d1_ser_val = _diag_tile(0, 1, "ZERO-TWRP INSTALLER (VID_0525)")
-            self.d1_tools_pill, self.d1_tools_val = _diag_tile(1, 1, "PLATFORM TOOLS (ADB / FASTBOOT)")
+            self.d1_ser_pill, self.d1_ser_val = _diag_tile(0, 1, "INSTALLER SERIAL (VID_0525)")
+            self.d1_tools_pill, self.d1_tools_val = _diag_tile(1, 1, "PLATFORM TOOLS")
 
             self.d1_hint_bar = tk.Label(
                 dcard, text="Tip: Enable USB Debugging in Android, OR hold Volume Down + Power to enter Fastboot.",
-                bg=CARD_ALT, fg=TEXT_SEC, font=FONT_SMALL, padx=12, pady=7, anchor="w", justify="left"
+                bg=CARD_ALT, fg=TEXT_SEC, font=FONT_SMALL, padx=10, pady=6, anchor="w", justify="left", wraplength=540
             )
-            self.d1_hint_bar.pack(fill="x", pady=(6, 0))
+            self.d1_hint_bar.pack(fill="x", pady=(5, 0))
+            dcard.bind("<Configure>", lambda e: self.d1_hint_bar.configure(wraplength=max(260, e.width - 52)))
 
             # Card B: Fedora 45 Release Source
             rcard = self._make_card(
                 page,
                 "Fedora 45 GNOME Release Files",
-                "Already downloaded the release? Browse to your .zip or folder — or auto-download directly from GitHub.",
+                "Already downloaded the release? Browse to your .zip or folder — or download from GitHub.",
                 right_widget_fn=lambda hdr: ttk.Button(
                     hdr, text="Auto-Scan PC", style="Secondary.TButton", command=self.on_rescan_files
                 ).pack(side="right"),
             )
 
-            # Segmented mode switcher
+            # Symmetric equal-width Segmented Mode Switcher
             seg = tk.Frame(rcard, bg=INPUT_BG, padx=4, pady=4, highlightbackground=BORDER, highlightthickness=1)
             seg.pack(fill="x", pady=(0, 8))
+            seg.columnconfigure(0, weight=1, uniform="seg")
+            seg.columnconfigure(1, weight=1, uniform="seg")
             self.seg_local_btn = tk.Button(
-                seg, text="  Use Already-Downloaded Local Release (.zip / Folder)  ", relief="flat", bd=0,
-                font=FONT_BOLD, pady=6, cursor="hand2", command=lambda: self._set_release_mode("local")
+                seg, text="Local Release (.zip / Folder)", relief="flat", bd=0,
+                font=FONT_BOLD, pady=5, cursor="hand2", command=lambda: self._set_release_mode("local")
             )
-            self.seg_local_btn.pack(side="left", fill="x", expand=True)
+            self.seg_local_btn.grid(row=0, column=0, sticky="ew", padx=(0, 2))
             self.seg_gh_btn = tk.Button(
-                seg, text="  Auto-Download Latest Release from GitHub  ", relief="flat", bd=0,
-                font=FONT_BOLD, pady=6, cursor="hand2", command=lambda: self._set_release_mode("github")
+                seg, text="Auto-Download from GitHub", relief="flat", bd=0,
+                font=FONT_BOLD, pady=5, cursor="hand2", command=lambda: self._set_release_mode("github")
             )
-            self.seg_gh_btn.pack(side="left", fill="x", expand=True)
+            self.seg_gh_btn.grid(row=0, column=1, sticky="ew", padx=(2, 0))
 
             # Local Path Row
             self.local_frame = tk.Frame(rcard, bg=CARD_BG)
             self.local_frame.pack(fill="x", pady=(2, 8))
-            self._styled_entry(self.local_frame, self.local_path_var).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
-            ttk.Button(self.local_frame, text="Browse Zip...", style="Secondary.TButton", command=self.on_browse_zip).pack(side="left", padx=(0, 6))
+            self._styled_entry(self.local_frame, self.local_path_var).pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
+            ttk.Button(self.local_frame, text="Browse Zip...", style="Secondary.TButton", command=self.on_browse_zip).pack(side="left", padx=(0, 5))
             ttk.Button(self.local_frame, text="Browse Folder...", style="Secondary.TButton", command=self.on_browse_folder).pack(side="left")
 
             # GitHub Download Row
@@ -2122,22 +2174,23 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.gh_info_lbl.pack(side="left", fill="x", expand=True)
             ttk.Button(self.github_frame, text="Download Latest Release", style="Accent.TButton", command=self.on_download_release).pack(side="right")
 
-            # Styled Asset Readiness Matrix
-            self.asset_matrix = tk.Frame(rcard, bg=INPUT_BG, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
+            # Styled Responsive Asset Readiness Matrix
+            self.asset_matrix = tk.Frame(rcard, bg=INPUT_BG, padx=10, pady=7, highlightbackground=BORDER, highlightthickness=1)
             self.asset_matrix.pack(fill="x")
+            self.asset_matrix.columnconfigure(2, weight=1)
             self.asset_rows: Dict[str, Tuple[tk.Label, tk.Label]] = {}
-            for key, title in (
-                ("fedora", "Fedora 45 GNOME Image (.zip / boot+root)"),
-                ("installer", "Zero-TWRP RAM Installer (pipa-installer-boot.img)"),
-                ("apk", "Android Dual-Boot Switcher (PipaDualBootSwitcher.apk)"),
-            ):
-                r = tk.Frame(self.asset_matrix, bg=INPUT_BG)
-                r.pack(fill="x", pady=3)
-                tk.Label(r, text=title, bg=INPUT_BG, fg=TEXT, font=FONT_SMALL, width=42, anchor="w").pack(side="left")
-                pill = self._pill(r, "MISSING", MUTED, CARD_ALT)
-                pill.pack(side="left", padx=(0, 10))
-                info_l = tk.Label(r, text="Not selected", bg=INPUT_BG, fg=MUTED, font=FONT_MONO, anchor="w")
-                info_l.pack(side="left", fill="x", expand=True)
+            for r_idx, (key, title) in enumerate((
+                ("fedora", "Fedora 45 GNOME"),
+                ("installer", "Installer Boot"),
+                ("apk", "DualBoot APK"),
+            )):
+                tk.Label(self.asset_matrix, text=title, bg=INPUT_BG, fg=TEXT, font=FONT_SMALL, anchor="w").grid(
+                    row=r_idx, column=0, sticky="w", padx=(0, 10), pady=3
+                )
+                pill = self._pill(self.asset_matrix, "MISSING", MUTED, CARD_ALT)
+                pill.grid(row=r_idx, column=1, sticky="w", padx=(0, 10), pady=3)
+                info_l = tk.Label(self.asset_matrix, text="Not selected", bg=INPUT_BG, fg=MUTED, font=FONT_MONO, anchor="w")
+                info_l.grid(row=r_idx, column=2, sticky="ew", pady=3)
                 self.asset_rows[key] = (pill, info_l)
 
             self._update_release_mode_ui()
@@ -2816,6 +2869,9 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 self._refresh_storage_visuals()
             elif self.current_step == 4:
                 self._refresh_flash_summary()
+            self.page_canvas.update_idletasks()
+            self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all"))
+            self.page_canvas.yview_moveto(0.0)
             self.btn_back.configure(state="disabled" if self.current_step == 0 else "normal")
             self.btn_next.configure(text="Close" if self.current_step == len(self.pages) - 1 else "Next  →")
             self._refresh_sidebar()
