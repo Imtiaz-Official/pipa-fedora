@@ -1,14 +1,142 @@
-name: Build Fedora 45 GNOME + Kernel + U-Boot + DualBoot APK
+name: Build Fedora GNOME + Kernel + U-Boot + DualBoot APK
+run-name: "Fedora ${{ (inputs.fedora_version && inputs.fedora_version != 'auto') && inputs.fedora_version || 'auto' }} GNOME · Pad 6 (${{ github.event_name }})"
 
 permissions:
   contents: write
 
 on:
   workflow_dispatch:
+    inputs:
+      fedora_version:
+        description: "Target Fedora version (e.g. 45, 46, or 'auto')"
+        required: false
+        default: "auto"
+        type: string
+      force_build:
+        description: "Build even if nothing changed since last release"
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    # Weekly check (Sunday 04:00 UTC) for new Fedora version, Fedora repo/base image updates, or kernel/Studio commits
+    - cron: "0 4 * * 0"
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      fedora_version: ${{ steps.meta.outputs.fedora_version }}
+      fedora_digest: ${{ steps.meta.outputs.fedora_digest }}
+      pkg_sha: ${{ steps.meta.outputs.pkg_sha }}
+      builder_sha: ${{ steps.meta.outputs.builder_sha }}
+      should_build: ${{ steps.meta.outputs.should_build }}
+      reason: ${{ steps.meta.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Resolve Fedora version and upstream changes
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQ_VERSION: ${{ inputs.fedora_version || 'auto' }}
+          FORCE_BUILD: ${{ inputs.force_build || 'false' }}
+        run: |
+          set -euo pipefail
+          default_ver="$(awk -F= '/^Release=/{print $2; exit}' mkosi.conf | tr -d '[:space:]')"
+          default_ver="${default_ver:-45}"
+
+          resolved_ver="$default_ver"
+          if [ "$REQ_VERSION" != "auto" ] && [ -n "$REQ_VERSION" ]; then
+            resolved_ver="$REQ_VERSION"
+          else
+            # Promote to next Fedora N+1 automatically once both releases.json lists it and fedora:<N+1> container tag exists.
+            candidate="$(python3 - "$default_ver" <<'PY' || echo "$default_ver"
+          import json, sys, urllib.request
+          cur = int(sys.argv[1])
+          best = cur
+          try:
+              with urllib.request.urlopen("https://fedoraproject.org/releases.json", timeout=10) as r:
+                  data = json.load(r)
+              for row in data:
+                  v = str(row.get("version", "")).strip()
+                  if v.isdigit() and int(v) > best:
+                      best = int(v)
+          except Exception:
+              pass
+          for cand in range(best, cur, -1):
+              try:
+                  req = urllib.request.Request(
+                      f"https://hub.docker.com/v2/repositories/library/fedora/tags/{cand}",
+                      method="HEAD",
+                  )
+                  with urllib.request.urlopen(req, timeout=8) as r:
+                      if r.status == 200:
+                          print(cand)
+                          sys.exit(0)
+              except Exception:
+                  continue
+          print(cur)
+          PY
+          )"
+            resolved_ver="${candidate:-$default_ver}"
+          fi
+
+          fedora_digest="$(python3 - "$resolved_ver" <<'PY' || echo 'unknown'
+          import json, sys, urllib.request
+          v = sys.argv[1]
+          try:
+              with urllib.request.urlopen(f"https://hub.docker.com/v2/repositories/library/fedora/tags/{v}", timeout=10) as r:
+                  d = json.load(r)
+              dig = str(d.get("digest") or "")
+              print(dig.replace("sha256:", "")[:16] or "unknown")
+          except Exception:
+              print("unknown")
+          PY
+          )"
+          pkg_sha="$(git ls-remote https://github.com/Imtiaz-Official/pipa-fedora-packages.git refs/heads/main | awk '{print substr($1,1,12)}')"
+          builder_sha="${GITHUB_SHA::12}"
+          stamp="pkg=${pkg_sha} builder=${builder_sha} fedora=${resolved_ver}@${fedora_digest}"
+
+          last_body="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.body // ""' 2>/dev/null || true)"
+          last_stamp="$(printf '%s\n' "$last_body" | sed -n 's/^Upstream-Stamp: *//p' | head -n 1 || true)"
+
+          should_build="false"
+          reason="no changes since last release"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${FORCE_BUILD}" = "true" ]; then
+            should_build="true"
+            reason="manual dispatch"
+          elif [ "$stamp" != "$last_stamp" ]; then
+            should_build="true"
+            reason="upstream update detected (${stamp})"
+          fi
+
+          {
+            echo "fedora_version=${resolved_ver}"
+            echo "fedora_digest=${fedora_digest}"
+            echo "pkg_sha=${pkg_sha}"
+            echo "builder_sha=${builder_sha}"
+            echo "should_build=${should_build}"
+            echo "reason=${reason}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Pipa Fedora Build Plan"
+            echo "| Setting | Value |"
+            echo "|---|---|"
+            echo "| Fedora Version | **Fedora ${resolved_ver}** |"
+            echo "| Trigger | \`${GITHUB_EVENT_NAME}\` (${reason}) |"
+            echo "| Should Build | \`${should_build}\` |"
+            echo "| \`pipa-fedora-packages\` | \`${pkg_sha}\` |"
+            echo "| \`pipa-fedora-builder-45\` | \`${builder_sha}\` |"
+            echo "| Container Digest | \`fedora:${resolved_ver}@${fedora_digest}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   build-kernel:
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-24.04-arm
+    outputs:
+      kernel_evr: ${{ steps.kmeta.outputs.kernel_evr }}
     steps:
       - name: Checkout Imtiaz-Official/pipa-fedora-packages
         uses: actions/checkout@v6
@@ -31,12 +159,14 @@ jobs:
           cp pkg/kernel/* rpmbuild/SOURCES/
 
       - name: Build patched kernel-pipa and pipa-metapkg RPMs natively on ARM64
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
           docker run --rm \
             -v "$(pwd)/pkg:/pkg:ro" \
             -v "$(pwd)/rpmbuild/SOURCES:/sources:ro" \
             -v "$(pwd)/local-rpms:/out" \
-            fedora:45 bash -c '
+            "fedora:${FEDORA_VER}" bash -c '
               set -euo pipefail
               dnf install -y rpm-build dnf5-plugins bzip2 kmod bash coreutils tar git-core which \
                 bzip2 xz findutils m4 perl-interpreter perl-Carp perl-devel perl-generators \
@@ -52,7 +182,16 @@ jobs:
                 --define "_rpmdir /tmp/rpms" \
                 /pkg/pipa-metapkg/pipa-metapkg.spec
               cp -v /tmp/rpms/aarch64/*.rpm /out/
+              rpm -qp --qf "%{VERSION}-%{RELEASE}.%{ARCH}" /out/kernel-pipa-core-*.rpm > /out/.kernel_evr
             '
+
+      - name: Record Kernel EVR
+        id: kmeta
+        run: |
+          evr="$(cat local-rpms/.kernel_evr)"
+          rm -f local-rpms/.kernel_evr
+          echo "kernel_evr=${evr}" >> "$GITHUB_OUTPUT"
+          echo "Built **kernel-pipa \`${evr}\`** on **Fedora ${{ needs.prepare.outputs.fedora_version }}**" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload local-rpms artifact
         uses: actions/upload-artifact@v7
@@ -61,6 +200,8 @@ jobs:
           path: local-rpms/*.rpm
 
   build-uboot:
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Shallow clone mainline U-Boot
@@ -71,19 +212,19 @@ jobs:
           path: u-boot
 
       - name: Build u-boot-pipa.img (SM8250 Xiaomi Pad 6)
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
           mkdir -p out
           docker run --rm \
             -v "$(pwd)/u-boot:/u-boot" \
             -v "$(pwd)/out:/out" \
-            fedora:45 bash -c '
+            "fedora:${FEDORA_VER}" bash -c '
               set -euo pipefail
               cd /u-boot
               dnf install -y gcc make bison flex bc bzip2 openssl-devel gnutls-devel dtc swig \
                 python3-devel python3-setuptools python3-pyelftools mkbootimg gzip libuuid-devel xxd which
               make qcom_defconfig qcom-phone.config
-              # Match CONFIG_LNX_KRNL_IMG_TEXT_OFFSET_BASE (0x80000000) so the ARM64
-              # Image header text_offset is 0x0 instead of wrapping to 0xffffffff80000000.
               ./scripts/config --set-str DEFAULT_DEVICE_TREE "qcom/sm8250-xiaomi-pipa" --set-val TEXT_BASE 0x80000000
               make olddefconfig
               make -j"$(nproc)"
@@ -108,6 +249,8 @@ jobs:
           path: out/u-boot-pipa.img
 
   build-dualboot-apk:
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -132,7 +275,8 @@ jobs:
           path: PipaDualBootSwitcher.apk
 
   build-installer-boot:
-    needs: [build-kernel]
+    needs: [prepare, build-kernel]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v6
@@ -144,13 +288,15 @@ jobs:
           path: local-rpms
 
       - name: Build RAM-only pipa-installer-boot.img and PipaDualBoot-Installer.zip
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
           mkdir -p out bundle
           docker run --rm \
             -v "$(pwd):/src" \
             -v "$(pwd)/local-rpms:/rpms:ro" \
             -v "$(pwd)/out:/out" \
-            fedora:45 bash -c '
+            "fedora:${FEDORA_VER}" bash -c '
               set -euo pipefail
               dnf install -y gcc glibc-static binutils busybox gdisk e2fsprogs dosfstools \
                 util-linux cpio zstd mkbootimg rpm
@@ -164,15 +310,17 @@ jobs:
           (cd bundle && zip -r ../out/PipaDualBoot-Installer.zip .)
           ls -lh out/
 
-      - name: Upload installer bundle artifacts
+      - name: Upload Zero-TWRP Installer artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: installer-bundle
+          name: zero-twrp-installer
           path: |
             out/pipa-installer-boot.img
             out/PipaDualBoot-Installer.zip
 
   build-desktop-studio:
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -231,7 +379,11 @@ jobs:
           path: out-studio/*
 
   build-libcamera:
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-24.04-arm
+    outputs:
+      libcamera_evr: ${{ steps.lmeta.outputs.libcamera_evr }}
     steps:
       - name: Checkout Imtiaz-Official/pipa-fedora-packages
         uses: actions/checkout@v6
@@ -239,9 +391,17 @@ jobs:
           repository: Imtiaz-Official/pipa-fedora-packages
           path: pkg
 
-      - name: Checkout Fedora libcamera f45 spec and libcamera v0.7.2 source
+      - name: Checkout Fedora libcamera spec and libcamera v0.7.2 source
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
-          git clone --depth=1 -b f45 https://src.fedoraproject.org/rpms/libcamera.git rpmspec
+          if git ls-remote --heads https://src.fedoraproject.org/rpms/libcamera.git "f${FEDORA_VER}" | grep -q .; then
+            branch="f${FEDORA_VER}"
+          else
+            branch="rawhide"
+          fi
+          echo "Using libcamera RPM spec branch: ${branch}"
+          git clone --depth=1 -b "${branch}" https://src.fedoraproject.org/rpms/libcamera.git rpmspec
           git clone --depth=1 -b v0.7.2 https://github.com/libcamera-org/libcamera.git libcamera-v0.7.2
           mkdir -p sources out
           tar --exclude=.git -cjf sources/libcamera-v0.7.2.tar.bz2 libcamera-v0.7.2
@@ -251,11 +411,13 @@ jobs:
           sed -i '/^Patch02:/a Patch03: 0003-libipa-Add-OV13B10-and-Hi846-camera-sensor-helpers.patch\nPatch04: 0004-libcamera-sensor-Add-OV13B10-sensor-properties.patch' sources/libcamera.spec
 
       - name: Build patched libcamera RPMs natively on ARM64
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
           docker run --rm \
             -v "$(pwd)/sources:/sources" \
             -v "$(pwd)/out:/out" \
-            fedora:45 bash -c '
+            "fedora:${FEDORA_VER}" bash -c '
               set -euo pipefail
               dnf install -y rpm-build dnf5-plugins bzip2
               dnf builddep -y /sources/libcamera.spec
@@ -266,7 +428,15 @@ jobs:
                 --define "debug_package %{nil}" \
                 /sources/libcamera.spec
               cp -v /tmp/rpms/aarch64/libcamera-0*.rpm /tmp/rpms/aarch64/libcamera-ipa-0*.rpm /tmp/rpms/aarch64/libcamera-gstreamer-0*.rpm /tmp/rpms/aarch64/libcamera-tools-0*.rpm /out/
+              rpm -qp --qf "%{VERSION}-%{RELEASE}" /out/libcamera-0*.rpm > /out/.libcamera_evr
             '
+
+      - name: Record libcamera EVR
+        id: lmeta
+        run: |
+          evr="$(cat out/.libcamera_evr)"
+          rm -f out/.libcamera_evr
+          echo "libcamera_evr=${evr}" >> "$GITHUB_OUTPUT"
 
       - name: Upload libcamera RPMs artifact
         uses: actions/upload-artifact@v7
@@ -275,7 +445,8 @@ jobs:
           path: out/*.rpm
 
   build-gnome-image:
-    needs: [build-kernel, build-libcamera]
+    needs: [prepare, build-kernel, build-libcamera]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v6
@@ -292,23 +463,33 @@ jobs:
           name: libcamera-rpms
           path: local-rpms
 
-      - name: Build builder container
-        run: docker build . -t pipa-fedora-builder
+      - name: Build builder container (Fedora ${{ needs.prepare.outputs.fedora_version }})
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
+        run: docker build --build-arg "FEDORA_VERSION=${FEDORA_VER}" . -t pipa-fedora-builder
 
-      - name: Build Fedora 45 GNOME image
+      - name: Build Fedora ${{ needs.prepare.outputs.fedora_version }} GNOME image
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
           mkdir -p images
-          docker run --privileged --rm -v "$(pwd)"/images:/build/images -v "/dev:/dev" pipa-fedora-builder gnome
+          docker run --privileged --rm \
+            -e "FEDORA_VERSION=${FEDORA_VER}" \
+            -v "$(pwd)"/images:/build/images \
+            -v "/dev:/dev" \
+            pipa-fedora-builder gnome
 
       - name: Prepare GNOME release assets (full unsplit archive)
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
           mkdir -p release-files
-          zip_file=$(ls -1 images/pipa-fedora-45-gnome-*.zip | head -n 1)
+          zip_file=$(ls -1 images/pipa-fedora-${FEDORA_VER}-gnome-*.zip | head -n 1)
           base_zip=$(basename "$zip_file")
           img_dir="${zip_file%.zip}"
           cp "$img_dir/boot.img" release-files/boot-gnome.img
           size_bytes=$(stat -c%s "$zip_file")
-          echo "GNOME zip size: ${size_bytes} bytes"
+          echo "Fedora ${FEDORA_VER} GNOME zip size: ${size_bytes} bytes"
           if [ "$size_bytes" -le 2140000000 ]; then
             cp "$zip_file" "release-files/${base_zip}"
           else
@@ -325,7 +506,8 @@ jobs:
           path: release-files/*
 
   release:
-    needs: [build-kernel, build-libcamera, build-uboot, build-dualboot-apk, build-installer-boot, build-desktop-studio, build-gnome-image]
+    needs: [prepare, build-kernel, build-libcamera, build-uboot, build-dualboot-apk, build-installer-boot, build-desktop-studio, build-gnome-image]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -341,9 +523,16 @@ jobs:
       - name: Prepare dynamic changelog & SHA-256 checksums
         id: meta
         shell: bash
+        env:
+          FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
+          FEDORA_DIGEST: ${{ needs.prepare.outputs.fedora_digest }}
+          PKG_SHA: ${{ needs.prepare.outputs.pkg_sha }}
+          BUILDER_SHA: ${{ needs.prepare.outputs.builder_sha }}
+          KERNEL_EVR: ${{ needs.build-kernel.outputs.kernel_evr }}
+          LIBCAMERA_EVR: ${{ needs.build-libcamera.outputs.libcamera_evr }}
         run: |
           date_tag="$(date +'%Y%m%d-%H%M')"
-          tag="f45-gnome-${date_tag}"
+          tag="f${FEDORA_VER}-gnome-${date_tag}"
           echo "date=${date_tag}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
@@ -362,7 +551,15 @@ jobs:
           fi
 
           {
-            echo "Automated CI build for Xiaomi Pad 6 (\`pipa\`)."
+            echo "Automated CI build for Xiaomi Pad 6 (\`pipa\`) — **Fedora ${FEDORA_VER} GNOME**."
+            echo ""
+            echo "Upstream-Stamp: pkg=${PKG_SHA} builder=${BUILDER_SHA} fedora=${FEDORA_VER}@${FEDORA_DIGEST}"
+            echo ""
+            echo "### Version Manifest"
+            echo "- **Fedora OS:** Fedora ${FEDORA_VER} (GNOME Wayland)"
+            echo "- **Kernel:** \`kernel-pipa ${KERNEL_EVR}\`"
+            echo "- **libcamera:** \`${LIBCAMERA_EVR}\`"
+            echo "- **Desktop Utility:** Pipa Dual-Boot Studio v2.0"
             echo ""
             echo "### What Changed"
             echo "$commits"
@@ -371,8 +568,8 @@ jobs:
             echo "### Included Components"
             echo "- **Pipa Dual-Boot Studio v2.0** (\`PipaDualBootStudio-Windows-Setup.exe\`, \`Portable.exe\`, \`.AppImage\`, \`.deb\`) — Native Tauri v2 + Rust desktop installer & recovery utility."
             echo "- **Zero-TWRP RAM Agent & CLI (\`PipaDualBoot-Installer.zip\` + \`pipa-installer-boot.img\`):** USB gadget probe/backup/repartition/first-boot provisioning."
-            echo "- **Fedora 45 GNOME** (\`boot-gnome.img\` + full unsplit \`pipa-fedora-45-gnome-*.zip\` / \`.tar.zst\`) with \`cma=384M\`, patched \`libcamera\` (\`0.7.2-7.pipa\`), \`ibus\` Wayland OSK fix, and \`ssc-accel\` rotation."
-            echo "- **Kernel \`kernel-pipa 7.1.7-2.pipa.fc45\`**, **\`PipaDualBootSwitcher.apk\`**, and **\`u-boot-pipa.img\`**."
+            echo "- **Fedora ${FEDORA_VER} GNOME** (\`boot-gnome.img\` + full unsplit \`pipa-fedora-${FEDORA_VER}-gnome-*.zip\` / \`.tar.zst\`) with \`cma=384M\`, \`libcamera\` (\`${LIBCAMERA_EVR}\`), USB serial console (\`ttyGS0\`), \`ibus\` Wayland OSK fix, and \`ssc-accel\` rotation."
+            echo "- **Kernel \`kernel-pipa ${KERNEL_EVR}\`**, **\`PipaDualBootSwitcher.apk\`**, and **\`u-boot-pipa.img\`**."
             echo ""
             echo "### SHA-256 Checksums"
             echo "\`\`\`text"
@@ -380,12 +577,19 @@ jobs:
             echo "\`\`\`"
           } > release_body.md
 
+          {
+            echo "## Released: \`${tag}\`"
+            echo "- **Fedora Version:** Fedora ${FEDORA_VER}"
+            echo "- **Kernel:** \`${KERNEL_EVR}\`"
+            echo "- **libcamera:** \`${LIBCAMERA_EVR}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2.6.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Fedora 45 GNOME + DualBoot (${{ steps.meta.outputs.date }})
+          name: Fedora ${{ needs.prepare.outputs.fedora_version }} GNOME · Kernel ${{ needs.build-kernel.outputs.kernel_evr }} (${{ steps.meta.outputs.date }})
           body_path: release_body.md
           generate_release_notes: true
           files: dist/*

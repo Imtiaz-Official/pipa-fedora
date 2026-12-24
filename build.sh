@@ -8,7 +8,8 @@ image_mnt='mnt_image'
 date=$(date +%Y%m%d)
 de_name="${1:-}"
 mkosi_profile=""
-os_release='fedora-45'
+fedora_ver="${FEDORA_VERSION:-45}"
+os_release="fedora-${fedora_ver}"
 release_type='beta-prerelease'
 
 get_de_name() {
@@ -79,6 +80,9 @@ mkosi_create_rootfs() {
     umount_image
     mkosi clean
     rm -rf .mkosi*
+    if [ -f mkosi.conf ]; then
+        sed -i "s/^Release=.*/Release=${fedora_ver}/" mkosi.conf
+    fi
     if [[ -n "$mkosi_profile" ]]; then
         mkosi --profile "$mkosi_profile"
     else
@@ -181,8 +185,12 @@ make_image() {
     arch-chroot $image_mnt systemctl enable tuned.service
     # echo "### DEBUG: tuned-ppd.service"
     arch-chroot $image_mnt systemctl enable tuned-ppd.service
+    arch-chroot $image_mnt systemctl enable serial-getty@ttyGS0.service || true
     arch-chroot $image_mnt systemctl enable pipa-firstboot.service || true
     echo "### Setting default systemd target"
+    if [ -f mkosi.conf ]; then
+        sed -i "s/^Release=.*/Release=${fedora_ver}/" mkosi.conf
+    fi
     if [[ -n "$mkosi_profile" ]]; then
         arch-chroot "$image_mnt" systemctl set-default graphical.target
     else
