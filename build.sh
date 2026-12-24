@@ -240,6 +240,13 @@ make_image() {
             arch-chroot "$image_mnt" chown -R fastrpc:fastrpc /mnt/vendor/persist/sensors
         fi
     fi
+
+    # Compile any uncompiled GNOME Shell extension GSettings schemas (Fedora RPM omits gschemas.compiled for screen-rotate)
+    for ext_schema_dir in "$image_mnt"/usr/share/gnome-shell/extensions/*/schemas; do
+        if [[ -d "$ext_schema_dir" ]] && compgen -G "$ext_schema_dir/*.gschema.xml" >/dev/null && [[ ! -f "$ext_schema_dir/gschemas.compiled" ]]; then
+            arch-chroot "$image_mnt" glib-compile-schemas "${ext_schema_dir#$image_mnt}" || true
+        fi
+    done
     
     # echo "### SElinux labeling filesystem"
     # arch-chroot $image_mnt setfiles -F -p -c /etc/selinux/targeted/policy/policy.* -e /proc -e /sys -e /dev /etc/selinux/targeted/contexts/files/file_contexts /
