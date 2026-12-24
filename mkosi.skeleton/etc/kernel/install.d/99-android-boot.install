@@ -15,7 +15,9 @@ KERNEL_DTB_IMAGE=""
 ABOOT_IMAGE="/boot/boot-$KERNEL_VERSION.img"
 
 cleanup() {
-    [ -n "$KERNEL_DTB_IMAGE" ] && rm -f "$KERNEL_DTB_IMAGE"
+    if [ -n "$KERNEL_DTB_IMAGE" ]; then
+        rm -f "$KERNEL_DTB_IMAGE"
+    fi
 }
 trap cleanup EXIT
 
