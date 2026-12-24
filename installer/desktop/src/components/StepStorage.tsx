@@ -51,38 +51,38 @@ export function StepStorage({
   return (
     <div className="space-y-4">
       {probe?.hasLinux && (
-        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/35 px-4 py-3 flex items-center gap-3">
+        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-400/30 px-4 py-3 flex items-center gap-3">
           <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
           <div className="text-xs text-emerald-100">
             <strong>Existing <code className="font-mono">linux</code> partition detected!</strong>{" "}
-            Safe Update Mode is active — repartitioning is skipped and 100% of your Android data remains intact.
+            Safe Update Mode is enabled — repartitioning is skipped so 100% of your Android data remains intact.
           </div>
         </div>
       )}
 
-      <section className="rounded-2xl bg-[#0D1424]/90 border border-slate-800/90 p-4 space-y-4">
+      <section className="studio-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-slate-100">Partition Studio (Android vs Fedora)</h3>
+            <h3 className="text-sm font-semibold text-slate-100">UFS Partition Split</h3>
             <p className="text-xs text-slate-400">
-              Exact 4096-byte UFS LBA arithmetic · 1 MiB aligned · zero overlap with partition 33 (<code className="font-mono">rescue</code>).
+              Exact 4096-byte UFS LBA arithmetic · 1 MiB aligned · preserves partition 33 (<code className="font-mono">rescue</code>).
             </p>
           </div>
-          <label className="inline-flex items-center gap-2 text-xs text-slate-200 bg-slate-900/90 border border-slate-700/80 px-3 py-1.5 rounded-xl cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-200 bg-white/[0.04] border border-white/[0.08] px-3 py-1.5 rounded-xl cursor-pointer">
             <input
               type="checkbox"
               checked={skipRepart}
               onChange={(e) => onToggleSkipRepart(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-800 text-emerald-400 focus:ring-0"
+              className="studio-check"
             />
             Skip Repartitioning
           </label>
         </div>
 
         {/* 3 Live Metric Cards */}
-        <div className="grid grid-cols-3 gap-3">
-          <div className="rounded-xl bg-[#070B14] border border-slate-800 p-3 border-t-2 border-t-indigo-500">
-            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
+        <div className="grid grid-cols-3 gap-3 tabular-nums">
+          <div className="studio-well rounded-xl p-3 border-t-2 border-t-emerald-400/80">
+            <div className="text-[10px] font-bold tracking-[0.1em] uppercase text-slate-400">
               Android (userdata)
             </div>
             <div className="text-lg font-bold font-mono text-slate-100 mt-0.5">
@@ -93,17 +93,17 @@ export function StepStorage({
                 : "--"}
             </div>
           </div>
-          <div className="rounded-xl bg-[#070B14] border border-slate-800 p-3 border-t-2 border-t-amber-400">
-            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
+          <div className="studio-well rounded-xl p-3 border-t-2 border-t-amber-400/80">
+            <div className="text-[10px] font-bold tracking-[0.1em] uppercase text-slate-400">
               EFI / U-Boot (esp)
             </div>
             <div className="text-lg font-bold font-mono text-slate-100 mt-0.5">
               {skipRepart ? "Untouched" : includeEsp ? "128 MiB" : "Disabled"}
             </div>
           </div>
-          <div className="rounded-xl bg-[#070B14] border border-slate-800 p-3 border-t-2 border-t-sky-400">
-            <div className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
-              Fedora 45 (linux)
+          <div className="studio-well rounded-xl p-3 border-t-2 border-t-sky-400/90">
+            <div className="text-[10px] font-bold tracking-[0.1em] uppercase text-slate-400">
+              Fedora Linux (linux)
             </div>
             <div className="text-lg font-bold font-mono text-sky-300 mt-0.5">
               {skipRepart
@@ -115,17 +115,17 @@ export function StepStorage({
           </div>
         </div>
 
-        {/* Proportional Bar */}
-        <div className="h-9 rounded-xl overflow-hidden flex border border-slate-700/80 bg-[#070B14] font-semibold text-xs">
+        {/* Proportional UFS Allocation Bar */}
+        <div className="h-10 rounded-xl overflow-hidden flex border border-white/[0.1] bg-[#060912] font-semibold text-xs tabular-nums shadow-inner">
           {skipRepart ? (
-            <div className="w-full bg-emerald-500/20 text-emerald-200 flex items-center justify-center">
+            <div className="w-full bg-emerald-500/15 text-emerald-200 flex items-center justify-center">
               Safe Mode — Existing Partitions Preserved
             </div>
           ) : (
             <>
               <div
                 style={{ width: `${androidPct}%` }}
-                className="bg-indigo-600/90 text-white flex items-center justify-center transition-all duration-150 truncate px-2"
+                className="bg-gradient-to-r from-emerald-600 to-teal-500 text-white flex items-center justify-center transition-all duration-150 truncate px-2"
               >
                 Android · {displayAndroid?.toFixed(1)} GiB
               </div>
@@ -138,9 +138,9 @@ export function StepStorage({
               )}
               <div
                 style={{ width: `${fedoraPct}%` }}
-                className="bg-sky-400 text-slate-950 font-bold flex items-center justify-center transition-all duration-150 truncate px-2"
+                className="bg-gradient-to-r from-sky-400 to-blue-500 text-slate-950 font-bold flex items-center justify-center transition-all duration-150 truncate px-2"
               >
-                Fedora · {displayFedora?.toFixed(1)} GiB
+                Linux · {displayFedora?.toFixed(1)} GiB
               </div>
             </>
           )}
@@ -149,7 +149,7 @@ export function StepStorage({
         {/* Scrubber & Presets */}
         <div className="space-y-3">
           <div className="flex items-center gap-4">
-            <span className="text-xs font-medium text-slate-300 shrink-0">Fedora Size:</span>
+            <span className="text-xs font-medium text-slate-300 shrink-0">Linux Partition Size:</span>
             <input
               type="range"
               min={24}
@@ -159,7 +159,7 @@ export function StepStorage({
               onChange={(e) => onChangeFedoraGib(Number(e.target.value))}
               className="pipa-range flex-1 disabled:opacity-40"
             />
-            <span className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-300 font-mono text-xs font-bold shrink-0">
+            <span className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-400/35 text-sky-300 font-mono text-xs font-bold shrink-0 tabular-nums">
               {fedoraGib} GiB
             </span>
           </div>
@@ -173,8 +173,8 @@ export function StepStorage({
                   onClick={() => onChangeFedoraGib(sz)}
                   className={`px-3 py-1 rounded-lg text-xs font-mono border transition-colors cursor-pointer disabled:opacity-40 ${
                     fedoraGib === sz && !skipRepart
-                      ? "bg-sky-500/20 border-sky-400/60 text-sky-300 font-bold"
-                      : "bg-slate-900 border-slate-700/80 text-slate-300 hover:bg-slate-800"
+                      ? "bg-sky-500/20 border-sky-400/50 text-sky-300 font-bold"
+                      : "bg-white/[0.04] border-white/[0.07] text-slate-300 hover:bg-white/[0.08]"
                   }`}
                 >
                   {sz} GiB
@@ -187,7 +187,7 @@ export function StepStorage({
                 checked={includeEsp}
                 disabled={skipRepart}
                 onChange={(e) => onToggleEsp(e.target.checked)}
-                className="rounded border-slate-700 bg-slate-900 text-sky-400 focus:ring-0"
+                className="studio-check"
               />
               Include 128 MiB FAT32 ESP (U-Boot)
             </label>
@@ -195,7 +195,7 @@ export function StepStorage({
         </div>
 
         {/* LBA Details */}
-        <div className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-[11px] font-mono text-slate-300 whitespace-pre-line">
+        <div className="studio-well rounded-xl px-3.5 py-2.5 text-[11px] font-mono text-slate-300 whitespace-pre-line tabular-nums">
           {skipRepart
             ? "Repartition skipped: Android userdata & current partition layout will not be modified."
             : planError
@@ -206,7 +206,7 @@ export function StepStorage({
                 plan.includeEsp
                   ? `esp      #${plan.espNum}: LBA ${plan.espStartLba}..${plan.espEndLba} (${plan.espMib} MiB FAT32)`
                   : null,
-                `linux    #${plan.linuxNum}: LBA ${plan.linuxStartLba}..${plan.linuxEndLba} (${plan.fedoraGib.toFixed(2)} GiB Fedora)`,
+                `linux    #${plan.linuxNum}: LBA ${plan.linuxStartLba}..${plan.linuxEndLba} (${plan.fedoraGib.toFixed(2)} GiB Linux)`,
               ]
                 .filter(Boolean)
                 .join("\n")
@@ -216,11 +216,11 @@ export function StepStorage({
 
       {/* Protected Destructive Action Box */}
       {!skipRepart && (
-        <section className="rounded-2xl bg-rose-950/25 border border-rose-500/40 p-4 space-y-3">
+        <section className="rounded-2xl bg-rose-950/20 border border-rose-500/35 p-4 space-y-3">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
             <div className="text-xs text-rose-200">
-              <strong>First-time repartition wipes Android userdata once.</strong> Make sure you backed up personal files and completed the Step 2 PC backup first.
+              <strong>First-time repartition wipes Android userdata once.</strong> Back up personal data and complete the Step 2 PC backup before executing.
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -233,7 +233,7 @@ export function StepStorage({
               value={confirmText}
               onChange={(e) => setConfirmText(e.target.value)}
               placeholder="REPARTITION"
-              className="w-40 bg-[#070B14] border border-rose-500/40 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-rose-400"
+              className="studio-well w-40 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-100 border-rose-500/40 focus:outline-none focus:border-rose-400"
             />
             <button
               disabled={busy || confirmText.trim() !== "REPARTITION" || !probe || !hasBackup}

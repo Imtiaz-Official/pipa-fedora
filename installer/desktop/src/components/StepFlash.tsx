@@ -57,15 +57,15 @@ export function StepFlash({
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl bg-[#0D1424]/90 border border-slate-800/90 p-4 space-y-4">
+      <section className="studio-card rounded-2xl p-5 space-y-4">
         <div>
-          <h3 className="text-sm font-semibold text-slate-100">Pre-Flight Safety Gate & Slot B Deployment</h3>
+          <h3 className="text-sm font-semibold text-slate-100">Pre-Flight Gate & Slot B Deployment</h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Flashes <code className="font-mono text-slate-300">boot_b</code> + <code className="font-mono text-slate-300">linux</code>, clears <code className="font-mono text-slate-300">dtbo_b</code>, injects <code className="font-mono text-slate-300">/etc/pipa-firstboot.env</code>, activates Slot B, and boots Fedora 45 GNOME. Android Slot A is never touched.
+            Flashes <code className="font-mono text-slate-300">boot_b</code> + <code className="font-mono text-slate-300">linux</code>, clears <code className="font-mono text-slate-300">dtbo_b</code>, writes <code className="font-mono text-slate-300">/etc/pipa-firstboot.env</code>, activates Slot B, and boots Fedora Linux. Android Slot A stays untouched.
           </p>
         </div>
 
-        <div className="rounded-xl bg-[#070B14] border border-slate-800/90 divide-y divide-slate-800/70">
+        <div className="studio-well rounded-xl divide-y divide-white/[0.05]">
           {checks.map((c) => (
             <div key={c.label} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -80,8 +80,10 @@ export function StepFlash({
                 </div>
               </div>
               <span
-                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                  c.ok ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"
+                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                  c.ok
+                    ? "bg-emerald-500/12 border-emerald-400/25 text-emerald-300"
+                    : "bg-amber-500/12 border-amber-400/25 text-amber-300"
                 }`}
               >
                 {c.ok ? "PASS" : "CHECK"}
@@ -94,7 +96,7 @@ export function StepFlash({
           <button
             onClick={() => onFlash(true)}
             disabled={busy}
-            className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+            className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-semibold text-slate-200 inline-flex items-center gap-2 transition-colors disabled:opacity-45 cursor-pointer"
           >
             <Terminal className="w-3.5 h-3.5 text-sky-400" />
             Dry-Run Preview (Zero Writes)
@@ -103,30 +105,30 @@ export function StepFlash({
           <button
             onClick={() => onFlash(false)}
             disabled={busy || !hasFedora}
-            className="px-5 py-2.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold inline-flex items-center gap-2 shadow-lg shadow-sky-500/20 transition-colors disabled:opacity-40 cursor-pointer"
+            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 hover:brightness-110 text-slate-950 text-xs font-bold inline-flex items-center gap-2 shadow-lg shadow-sky-500/25 transition-all disabled:opacity-40 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            Flash & Boot Fedora 45 GNOME
+            Flash & Boot Fedora Linux
           </button>
         </div>
       </section>
 
-      <section className="rounded-2xl bg-[#0D1424]/90 border border-slate-800/90 p-4 flex flex-wrap items-center justify-between gap-3">
+      <section className="studio-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h4 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-emerald-400" />
-            Install Pipa DualBoot Switcher APK on Android
+            Install DualBoot Switcher APK on Android
           </h4>
           <p className="text-xs text-slate-400 mt-0.5">
             {snapshot.mode === "adb"
-              ? "Android ADB connected — click Install APK for 1-tap switching from HyperOS."
-              : "Boot into Android with USB Debugging enabled to install PipaDualBootSwitcher.apk."}
+              ? "Android ADB linked — click Install APK for 1-tap switching from HyperOS."
+              : "Boot Android with USB Debugging enabled to push PipaDualBootSwitcher.apk."}
           </p>
         </div>
         <button
           onClick={onInstallApk}
           disabled={busy || snapshot.mode !== "adb"}
-          className="px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+          className="px-4 py-2 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-semibold transition-colors disabled:opacity-40 cursor-pointer shrink-0"
         >
           Install APK via ADB
         </button>

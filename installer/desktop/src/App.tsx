@@ -333,17 +333,35 @@ export function App() {
           onFixBrightness={handleFixBrightness}
         />
 
-        <main className="flex-1 min-w-0 flex flex-col bg-radial-[at_80%_0%] from-sky-950/20 via-[#060911] to-[#060911]">
+        <main className="flex-1 min-w-0 flex flex-col studio-grid-bg bg-radial-[at_85%_0%] from-sky-950/25 via-[#070910] to-[#06080E]">
           {/* Step Header */}
-          <div className="px-6 py-3.5 border-b border-slate-800/80 bg-[#080C15]/80 flex items-center justify-between shrink-0">
+          <div className="px-6 py-4 border-b border-white/[0.06] bg-[#080B12]/90 backdrop-blur-sm flex items-center justify-between shrink-0">
             <div>
-              <h1 className="text-base font-bold text-slate-50">
-                Step {step + 1} · {STEPS[step].title}
-              </h1>
-              <p className="text-xs text-slate-400">{STEPS[step].sub}</p>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-sky-500/12 border border-sky-400/25 text-sky-300">
+                  Step {step + 1} of {STEPS.length}
+                </span>
+                <h1 className="text-base font-bold tracking-tight text-slate-50">
+                  {STEPS[step].title}
+                </h1>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">{STEPS[step].sub}</p>
             </div>
-            <div className="text-[11px] font-mono text-slate-500">
-              {step + 1} / {STEPS.length}
+            <div className="hidden sm:flex items-center gap-1.5">
+              {STEPS.map((st, idx) => (
+                <button
+                  key={st.title}
+                  onClick={() => setStep(idx)}
+                  title={st.title}
+                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                    idx === step
+                      ? "w-7 bg-sky-400"
+                      : stepDone[idx]
+                      ? "w-3 bg-emerald-400/70"
+                      : "w-3 bg-white/[0.12] hover:bg-white/[0.25]"
+                  }`}
+                />
+              ))}
             </div>
           </div>
 
@@ -429,8 +447,8 @@ export function App() {
             }}
           />
 
-          <footer className="shrink-0 bg-[#090D16] border-t border-slate-800/90 px-6 py-3 space-y-2">
-            <div className="flex items-center justify-between text-xs">
+          <footer className="shrink-0 bg-[#080B12] border-t border-white/[0.06] px-6 py-3 space-y-2.5">
+            <div className="flex items-center justify-between text-xs tabular-nums">
               <span className="text-slate-300 truncate pr-4">{progress.message}</span>
               <div className="flex items-center gap-3 font-mono shrink-0">
                 {progress.speedMbps !== null && progress.speedMbps > 0 && (
@@ -448,22 +466,22 @@ export function App() {
               </div>
             </div>
 
-            <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+            <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
               <div
                 style={{ width: `${progress.percent}%` }}
-                className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-150"
+                className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-blue-500 transition-all duration-150"
               />
             </div>
 
             <div className="flex items-center justify-between pt-0.5">
               <span className="text-[11px] text-slate-500">
-                Xiaomi Pad 6 (<code className="font-mono">pipa</code>) · Zero-TWRP Automation
+                Xiaomi Pad 6 (<code className="font-mono text-slate-400">pipa</code>) · Zero-TWRP Automation
               </span>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setStep((s) => Math.max(0, s - 1))}
                   disabled={step === 0}
-                  className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Back
@@ -471,7 +489,7 @@ export function App() {
                 <button
                   onClick={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
                   disabled={step === STEPS.length - 1}
-                  className="px-4 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                  className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 hover:brightness-110 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-35 cursor-pointer shadow-md shadow-sky-500/20"
                 >
                   Next
                   <ArrowRight className="w-3.5 h-3.5" />

@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Minus, Square, Tablet, X } from "lucide-react";
+import { Minus, Square, X } from "lucide-react";
 import { DeviceSnapshot } from "../types";
+import { BrandLogo } from "./BrandLogo";
 
 interface Props {
   snapshot: DeviceSnapshot;
@@ -9,72 +10,113 @@ interface Props {
 export function TitleBar({ snapshot }: Props) {
   const win = getCurrentWindow();
 
-  const adbBadge =
-    snapshot.adbState === "device"
-      ? { text: `ADB: ${snapshot.adbSerial}`, cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" }
-      : snapshot.adbState === "unauthorized"
-      ? { text: "ADB: UNAUTH", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" }
-      : { text: "ADB: OFF", cls: "bg-slate-800/70 text-slate-400 border-slate-700/60" };
-
-  const fbBadge = snapshot.fastbootSerial
-    ? {
-        text: `FASTBOOT: ${snapshot.fastbootSlot ? `SLOT ${snapshot.fastbootSlot.toUpperCase()}` : "READY"}`,
-        cls: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-      }
-    : { text: "FASTBOOT: OFF", cls: "bg-slate-800/70 text-slate-400 border-slate-700/60" };
-
-  const serBadge = snapshot.serialPort
-    ? { text: `SERIAL: ${snapshot.serialPort}`, cls: "bg-indigo-500/20 text-indigo-300 border-indigo-500/40" }
-    : { text: "SERIAL: OFF", cls: "bg-slate-800/70 text-slate-400 border-slate-700/60" };
+  const pills = [
+    {
+      label: "ADB",
+      active: snapshot.adbState === "device",
+      warn: snapshot.adbState === "unauthorized" || snapshot.adbState === "offline",
+      value:
+        snapshot.adbState === "device"
+          ? snapshot.adbSerial
+          : snapshot.adbState === "unauthorized"
+          ? "UNAUTH"
+          : "OFF",
+      dotCls:
+        snapshot.adbState === "device"
+          ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
+          : snapshot.adbState === "unauthorized"
+          ? "bg-amber-400"
+          : "bg-slate-600",
+    },
+    {
+      label: "FASTBOOT",
+      active: Boolean(snapshot.fastbootSerial),
+      warn: Boolean(snapshot.driverWarning),
+      value: snapshot.fastbootSerial
+        ? `SLOT ${(snapshot.fastbootSlot || "?").toUpperCase()}`
+        : snapshot.driverWarning
+        ? "NO DRV"
+        : "OFF",
+      dotCls: snapshot.fastbootSerial
+        ? "bg-sky-400 shadow-[0_0_8px_#38bdf8]"
+        : snapshot.driverWarning
+        ? "bg-amber-400"
+        : "bg-slate-600",
+    },
+    {
+      label: "SERIAL",
+      active: Boolean(snapshot.serialPort),
+      warn: false,
+      value: snapshot.serialPort || "STANDBY",
+      dotCls: snapshot.serialPort ? "bg-indigo-400 shadow-[0_0_8px_#818cf8]" : "bg-slate-600",
+    },
+  ];
 
   return (
     <header
       data-tauri-drag-region
-      className="h-11 shrink-0 bg-[#090D16] border-b border-slate-800/80 flex items-center justify-between px-3.5"
+      className="h-12 shrink-0 bg-[#070910]/95 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between px-4 select-none"
     >
-      <div data-tauri-drag-region className="flex items-center gap-2.5">
-        <div className="w-6 h-6 rounded-md bg-gradient-to-br from-sky-400 to-indigo-500 flex items-center justify-center shadow-sm shadow-sky-500/30">
-          <Tablet className="w-3.5 h-3.5 text-slate-950" strokeWidth={2.5} />
+      {/* Brand Lockup */}
+      <div data-tauri-drag-region className="flex items-center gap-3">
+        <BrandLogo className="w-7 h-7 shrink-0 drop-shadow-[0_2px_8px_rgba(56,189,248,0.28)]" />
+        <div data-tauri-drag-region className="flex items-center gap-2">
+          <span data-tauri-drag-region className="text-[13px] font-semibold tracking-tight text-slate-100">
+            Pipa Dual-Boot <span className="text-sky-400 font-bold">Studio</span>
+          </span>
+          <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded-md bg-white/[0.04] text-slate-400 border border-white/[0.07]">
+            v2.0
+          </span>
         </div>
-        <span data-tauri-drag-region className="text-xs font-semibold tracking-wide text-slate-100">
-          PIPA <span className="text-sky-400">DUALBOOT STUDIO</span>
-        </span>
-        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400 border border-slate-700/60">
-          v2.0
-        </span>
       </div>
 
-      <div data-tauri-drag-region className="flex items-center gap-1.5">
-        <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${adbBadge.cls}`}>
-          {adbBadge.text}
-        </span>
-        <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${fbBadge.cls}`}>
-          {fbBadge.text}
-        </span>
-        <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${serBadge.cls}`}>
-          {serBadge.text}
-        </span>
+      {/* Live Transport Telemetry Pills */}
+      <div
+        data-tauri-drag-region
+        className="hidden sm:flex items-center gap-1 rounded-full bg-white/[0.025] border border-white/[0.06] px-2 py-1"
+      >
+        {pills.map((p, idx) => (
+          <div key={p.label} className="flex items-center">
+            {idx > 0 && <span className="w-px h-3 bg-white/[0.08] mx-1.5" />}
+            <div className="flex items-center gap-1.5 px-1.5 text-[10px] font-mono tabular-nums">
+              <span className={`w-1.5 h-1.5 rounded-full ${p.dotCls}`} />
+              <span className="text-slate-500 font-semibold">{p.label}</span>
+              <span
+                className={
+                  p.active
+                    ? "text-slate-100 font-semibold"
+                    : p.warn
+                    ? "text-amber-300 font-semibold"
+                    : "text-slate-500"
+                }
+              >
+                {p.value}
+              </span>
+            </div>
+          </div>
+        ))}
       </div>
 
-      <div className="flex items-center gap-1">
+      {/* Window Controls */}
+      <div className="flex items-center gap-0.5">
         <button
           onClick={() => win.minimize()}
           title="Minimize"
-          className="w-8 h-7 rounded flex items-center justify-center text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors cursor-pointer"
+          className="w-9 h-7 rounded-md flex items-center justify-center text-slate-400 hover:bg-white/[0.07] hover:text-slate-100 transition-colors cursor-pointer"
         >
           <Minus className="w-3.5 h-3.5" />
         </button>
         <button
           onClick={() => win.toggleMaximize()}
           title="Maximize"
-          className="w-8 h-7 rounded flex items-center justify-center text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors cursor-pointer"
+          className="w-9 h-7 rounded-md flex items-center justify-center text-slate-400 hover:bg-white/[0.07] hover:text-slate-100 transition-colors cursor-pointer"
         >
           <Square className="w-3 h-3" />
         </button>
         <button
           onClick={() => win.close()}
           title="Close"
-          className="w-8 h-7 rounded flex items-center justify-center text-slate-400 hover:bg-rose-500/90 hover:text-white transition-colors cursor-pointer"
+          className="w-9 h-7 rounded-md flex items-center justify-center text-slate-400 hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>

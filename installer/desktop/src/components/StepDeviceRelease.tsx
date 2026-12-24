@@ -45,7 +45,7 @@ export function StepDeviceRelease({
         snapshot.adbState === "device"
           ? `${snapshot.adbSerial} · ${snapshot.adbModel || snapshot.adbProduct || "pipa"}`
           : snapshot.adbState === "unauthorized"
-          ? `${snapshot.adbSerial} — Allow USB Debugging on tablet`
+          ? `${snapshot.adbSerial} — Allow USB Debugging prompt`
           : "Not connected in Android",
     },
     {
@@ -55,7 +55,7 @@ export function StepDeviceRelease({
       badge: snapshot.fastbootSerial ? "READY" : snapshot.driverWarning ? "NO DRIVER" : "OFFLINE",
       value: snapshot.fastbootSerial
         ? `${snapshot.fastbootSerial} · Slot ${(snapshot.fastbootSlot || "?").toUpperCase()}`
-        : snapshot.driverWarning || "Hold Vol Down + Power to enter Fastboot",
+        : snapshot.driverWarning || "Hold Vol Down + Power for Fastboot",
     },
     {
       label: "Installer USB Serial",
@@ -64,21 +64,20 @@ export function StepDeviceRelease({
       badge: snapshot.serialPort ? "ACTIVE" : "STANDBY",
       value: snapshot.serialPort
         ? `${snapshot.serialPort} (USB Gadget VID_0525)`
-        : "Boots in RAM automatically during Probe & Provision",
+        : "Auto-boots RAM kernel during Probe & Flash",
     },
     {
       label: "Platform Tools (ADB/FB)",
       ok: toolsOk,
       warn: !toolsOk,
       badge: toolsOk ? "INSTALLED" : "NEEDED",
-      value: toolsOk ? snapshot.fastbootPath || "Detected" : "Click Install Tools to auto-fetch Google zip",
+      value: toolsOk ? snapshot.fastbootPath || "Detected" : "Click Install Tools to fetch Google zip",
     },
   ];
 
   const assetItems = [
     {
       name: "Fedora 45 GNOME",
-      desc: "Boot & ext4 rootfs image (.zip / .tar.zst)",
       ready: hasFedora,
       optional: false,
       fileText: assets.fedoraArchive
@@ -89,7 +88,6 @@ export function StepDeviceRelease({
     },
     {
       name: "Zero-TWRP Installer Boot",
-      desc: "RAM-only kernel & USB agent (pipa-installer-boot.img)",
       ready: Boolean(assets.installerBootImg),
       optional: false,
       fileText: assets.installerBootImg
@@ -98,12 +96,11 @@ export function StepDeviceRelease({
     },
     {
       name: "DualBoot Android APK",
-      desc: "Optional 1-tap slot switcher app (PipaDualBootSwitcher.apk)",
       ready: Boolean(assets.dualbootApk),
       optional: true,
       fileText: assets.dualbootApk
         ? `${assets.dualbootApk.name} (${formatBytes(assets.dualbootApk.sizeBytes)})`
-        : "Optional helper app for Android",
+        : "Optional 1-tap switcher app for HyperOS",
     },
   ];
 
@@ -112,41 +109,38 @@ export function StepDeviceRelease({
       <Pad6DeviceCard snapshot={snapshot} />
 
       {/* USB & Tools Matrix */}
-      <section className="rounded-2xl bg-[#0D1424]/90 border border-slate-800/90 p-4 space-y-3">
+      <section className="studio-card rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-100">USB Interfaces & Platform Tools</h3>
             <p className="text-xs text-slate-400">
-              Hardware-verified detection (strictly ignores Bluetooth COM ports).
+              Hardware-verified transport detection (strictly excludes Bluetooth COM ports).
             </p>
           </div>
           <button
             onClick={onInstallTools}
             disabled={busy}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+            className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
           >
             <Wrench className="w-3.5 h-3.5 text-sky-400" />
-            {toolsOk ? "Re-check Tools" : "Install Tools"}
+            {toolsOk ? "Verify Tools" : "Install Tools"}
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {diagRows.map((d) => (
-            <div
-              key={d.label}
-              className="rounded-xl bg-[#080D18] border border-slate-800/80 px-3 py-2.5 space-y-1"
-            >
+            <div key={d.label} className="studio-well rounded-xl px-3.5 py-2.5 space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-400">
                   {d.label}
                 </span>
                 <span
-                  className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                  className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
                     d.ok
-                      ? "bg-emerald-500/15 text-emerald-300"
+                      ? "bg-emerald-500/12 border-emerald-400/25 text-emerald-300"
                       : d.warn
-                      ? "bg-amber-500/15 text-amber-300"
-                      : "bg-slate-800 text-slate-400"
+                      ? "bg-amber-500/12 border-amber-400/25 text-amber-300"
+                      : "bg-white/[0.04] border-white/[0.07] text-slate-400"
                   }`}
                 >
                   {d.badge}
@@ -161,47 +155,47 @@ export function StepDeviceRelease({
       </section>
 
       {/* Release Source Card */}
-      <section className="rounded-2xl bg-[#0D1424]/90 border border-slate-800/90 p-4 space-y-3.5">
+      <section className="studio-card rounded-2xl p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-slate-100">Fedora 45 GNOME Release Assets</h3>
+            <h3 className="text-sm font-semibold text-slate-100">Release Artifacts</h3>
             <p className="text-xs text-slate-400">
-              Use an already-downloaded archive on this PC, or auto-download the latest build.
+              Load an already-downloaded release archive or fetch the latest GitHub build.
             </p>
           </div>
           <button
             onClick={onAutoScan}
             disabled={busy}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+            className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
             Auto-Scan PC
           </button>
         </div>
 
-        {/* Segmented Control */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#070B14] border border-slate-800">
+        {/* Segmented Mode Selector */}
+        <div className="studio-well grid grid-cols-2 gap-1 p-1 rounded-xl">
           <button
             onClick={() => onSetReleaseMode("local")}
             className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
               releaseMode === "local"
-                ? "bg-sky-500/15 text-sky-300 border border-sky-500/40 shadow-sm"
+                ? "bg-sky-500/15 text-sky-300 border border-sky-400/35 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)]"
                 : "text-slate-400 hover:text-slate-200 border border-transparent"
             }`}
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            Already Downloaded (Local Zip / Folder)
+            Local Release (.zip / Folder)
           </button>
           <button
             onClick={() => onSetReleaseMode("github")}
             className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
               releaseMode === "github"
-                ? "bg-sky-500/15 text-sky-300 border border-sky-500/40 shadow-sm"
+                ? "bg-sky-500/15 text-sky-300 border border-sky-400/35 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)]"
                 : "text-slate-400 hover:text-slate-200 border border-transparent"
             }`}
           >
             <HardDriveDownload className="w-3.5 h-3.5" />
-            Auto-Download Latest Release
+            Auto-Download from GitHub
           </button>
         </div>
 
@@ -211,13 +205,13 @@ export function StepDeviceRelease({
               type="text"
               readOnly
               value={assets.selectedPath || ""}
-              placeholder="Choose downloaded pipa-fedora-45-gnome-*.zip or folder..."
-              className="flex-1 min-w-0 bg-[#070B14] border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-sky-500/60"
+              placeholder="Choose downloaded pipa-fedora-45-gnome-*.zip or extracted folder..."
+              className="studio-well flex-1 min-w-0 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-sky-400/50"
             />
             <button
               onClick={onBrowseZip}
               disabled={busy}
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.09] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
             >
               <FileArchive className="w-3.5 h-3.5 text-sky-400" />
               Browse Zip
@@ -225,21 +219,21 @@ export function StepDeviceRelease({
             <button
               onClick={onBrowseFolder}
               disabled={busy}
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.09] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
             >
               <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
               Browse Folder
             </button>
           </div>
         ) : (
-          <div className="flex items-center justify-between gap-3 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5">
+          <div className="studio-well flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
             <div className="text-xs text-slate-300">
-              Repository: <span className="font-mono text-sky-300">Imtiaz-Official/pipa-fedora-builder-45</span>
+              Source: <span className="font-mono text-sky-300">Imtiaz-Official/pipa-fedora-builder-45</span>
             </div>
             <button
               onClick={onDownloadRelease}
               disabled={busy}
-              className="px-4 py-2 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 hover:brightness-110 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-45 cursor-pointer shrink-0 shadow-md shadow-sky-500/20"
             >
               <Download className="w-3.5 h-3.5" />
               Download Latest Release
@@ -248,7 +242,7 @@ export function StepDeviceRelease({
         )}
 
         {/* Asset Readiness Matrix */}
-        <div className="rounded-xl bg-[#070B14] border border-slate-800/90 divide-y divide-slate-800/70">
+        <div className="studio-well rounded-xl divide-y divide-white/[0.05]">
           {assetItems.map((it) => (
             <div key={it.name} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
               <div className="min-w-0 flex items-center gap-2.5">
@@ -263,12 +257,12 @@ export function StepDeviceRelease({
                 </div>
               </div>
               <span
-                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0 ${
                   it.ready
-                    ? "bg-emerald-500/15 text-emerald-300"
+                    ? "bg-emerald-500/12 border-emerald-400/25 text-emerald-300"
                     : it.optional
-                    ? "bg-slate-800 text-slate-400"
-                    : "bg-amber-500/15 text-amber-300"
+                    ? "bg-white/[0.04] border-white/[0.07] text-slate-400"
+                    : "bg-amber-500/12 border-amber-400/25 text-amber-300"
                 }`}
               >
                 {it.ready ? "READY" : it.optional ? "OPTIONAL" : "NEEDED"}
