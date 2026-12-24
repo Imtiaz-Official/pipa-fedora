@@ -15,3 +15,7 @@ dualboot-apk/**/build/
 
 __pycache__/
 *.pyc
+installer/desktop/node_modules/
+installer/desktop/dist/
+installer/desktop/src-tauri/target/
+installer/desktop/src-tauri/gen/

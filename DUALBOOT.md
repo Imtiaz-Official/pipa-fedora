@@ -13,8 +13,10 @@ Visit the [Latest Release](https://github.com/Imtiaz-Official/pipa-fedora-builde
 
 | Release File | Needed? | What It Is For |
 | --- | --- | --- |
-| **`PipaDualBoot-Installer.zip`** | **Yes (Recommended)** | 1-Click PC GUI Wizard (`install-dualboot.bat` / `.sh`) + Zero-TWRP `pipa-installer-boot.img` |
-| **`pipa-fedora-45-gnome-*.zip`** | **Optional pre-download** | Full Fedora 45 GNOME image (`boot.img` + `root.img`). The PC wizard can **either use your already-downloaded file** or auto-download it for you. |
+| **`PipaDualBootStudio-Windows-Portable.exe`** *(or `.AppImage` / `.deb` on Linux)* | **Yes (Best — Zero Setup)** | Native Tauri v2 + React GPU-rendered Desktop App (no Python required!) |
+| **`PipaDualBoot-Installer.zip`** | **Alternative / Companion** | Cross-platform Python GUI + CLI (`install-dualboot.bat` / `.sh`) + Zero-TWRP `pipa-installer-boot.img` |
+| **`pipa-installer-boot.img`** | **Required by Installer** | RAM-only Zero-TWRP installer kernel image (`~18 MiB`) — also included inside `PipaDualBoot-Installer.zip` |
+| **`pipa-fedora-45-gnome-*.zip`** | **Optional pre-download** | Full Fedora 45 GNOME image (`boot.img` + `root.img`). The Studio app can **either use your already-downloaded file** or auto-download it for you. |
 | **`PipaDualBootSwitcher.apk`** | **Recommended** | Android app (`io.pipa.dualboot`) for 1-tap switching between Android & Fedora (requires Magisk / KernelSU root) |
 | **`u-boot-pipa.img`** | Optional | Mainline U-Boot for testing (`fastboot boot u-boot-pipa.img`) |
 | `*.rpm`, `boot-gnome.img` | Ignore | Individual kernel / libcamera RPM packages for developers & advanced users |
@@ -33,13 +35,13 @@ Visit the [Latest Release](https://github.com/Imtiaz-Official/pipa-fedora-builde
 
 ---
 
-## Path A (Recommended): 1-Click Zero-TWRP PC GUI Wizard
+## Path A (Recommended): Pipa Dual-Boot Studio (1-Click Zero-TWRP)
 
 **No TWRP, no manual `parted` commands, and works even on unrooted Android!**
 
-1. Download **`PipaDualBoot-Installer.zip`** from the [Latest Release](https://github.com/Imtiaz-Official/pipa-fedora-builder-45/releases/latest) and extract it on your Windows, Linux, or macOS PC.
-2. Double-click **`install-dualboot.bat`** (Windows) or run **`./install-dualboot.sh`** (Linux / macOS). *(Requires Python 3.)*
-3. Follow the 5-step dark-mode wizard:
+1. Download **`PipaDualBootStudio-Windows-Portable.exe`** (or `.AppImage` on Linux) + **`pipa-installer-boot.img`** (or **`PipaDualBoot-Installer.zip`**) from the [Latest Release](https://github.com/Imtiaz-Official/pipa-fedora-builder-45/releases/latest).
+2. Double-click **`PipaDualBootStudio-Windows-Portable.exe`** (zero Python setup required — or use **`install-dualboot.bat`** / **`./install-dualboot.sh`** for the lightweight Python fallback).
+3. Follow the 5-step studio wizard:
    - **Step 1 — Device & Release:**
      - If you **already downloaded** `pipa-fedora-45-gnome-*.zip`, select **"Use Already-Downloaded Local Release"** and click **Browse Zip...** or **Browse Folder...**.
      - Otherwise choose **"Auto-Download Latest Release from GitHub"**.
