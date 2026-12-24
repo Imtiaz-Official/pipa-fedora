@@ -21,6 +21,8 @@ copy_tree() {
 for rel in \
   "usr/share/gnome-shell/extensions/pipa-controls@pipa.linux" \
   "usr/share/applications/pipa-switch-to-android.desktop" \
+  "usr/share/applications/pipa-updater.desktop" \
+  "usr/share/icons/hicolor/scalable/apps/org.pipalinux.Updater.svg" \
   "etc/kernel/install.d/99-android-boot.install" \
   "etc/udev/rules.d" \
   "etc/sysctl.d" \

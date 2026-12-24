@@ -327,6 +327,10 @@ def apply_overlay(tar_url: str, sha256: str) -> list[str]:
         subprocess.run(["glib-compile-schemas", str(schema_dir)], check=False)
     if any(p.startswith("/etc/dconf/db/") for p in changed_paths):
         subprocess.run(["dconf", "update"], check=False)
+    if any(p.startswith("/usr/share/icons/") for p in changed_paths) and shutil.which("gtk-update-icon-cache"):
+        subprocess.run(["gtk-update-icon-cache", "-f", "-t", "/usr/share/icons/hicolor"], check=False)
+    if any(p.startswith("/usr/share/applications/") for p in changed_paths) and shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", "/usr/share/applications"], check=False)
     for unit in ("pipa-uclampd.service",):
         if subprocess.run(["systemctl", "is-enabled", "--quiet", unit]).returncode == 0:
             subprocess.run(["systemctl", "try-restart", unit], check=False)

@@ -78,7 +78,7 @@ class PipaUpdaterWindow(Adw.ApplicationWindow):
         status_card.append(inner_hero)
 
         hero_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        self._status_icon = Gtk.Image(icon_name="software-update-available-symbolic", pixel_size=48)
+        self._status_icon = Gtk.Image(icon_name="org.pipalinux.Updater", pixel_size=56)
         hero_top.append(self._status_icon)
 
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
@@ -261,17 +261,17 @@ class PipaUpdaterWindow(Adw.ApplicationWindow):
 
         if self._has_updates:
             count = len(rpm_updates) + (1 if need_overlay else 0)
-            self._status_icon.set_from_icon_name("software-update-available-symbolic")
+            self._status_icon.set_from_icon_name("org.pipalinux.Updater")
             self._status_title.set_label(f"{count} update(s) ready to install")
             self._status_subtitle.set_label("Tap Install Updates to download and apply cleanly.")
         elif self._reboot_required:
-            self._status_icon.set_from_icon_name("system-reboot-symbolic")
+            self._status_icon.set_from_icon_name("org.pipalinux.Updater")
             self._status_title.set_label("Restart required")
             self._status_subtitle.set_label(
                 f"New kernel {self._installed_row.get_subtitle()} is flashed to your boot slot."
             )
         else:
-            self._status_icon.set_from_icon_name("emblem-ok-symbolic")
+            self._status_icon.set_from_icon_name("org.pipalinux.Updater")
             self._status_title.set_label("Your Pad 6 is up to date")
             self._status_subtitle.set_label(f"Running kernel {self._running_row.get_subtitle()}")
 
@@ -283,7 +283,7 @@ class PipaUpdaterWindow(Adw.ApplicationWindow):
         self._set_busy(True)
         self._log_expander.set_expanded(True)
         self._log_buf.set_text("")
-        self._status_icon.set_from_icon_name("software-update-available-symbolic")
+        self._status_icon.set_from_icon_name("org.pipalinux.Updater")
         self._status_title.set_label("Installing updates…")
         self._status_subtitle.set_label("Downloading packages and flashing boot slot if needed. Keep tablet powered on.")
 
