@@ -154,11 +154,16 @@ export function Sidebar({
 
           <button
             onClick={onRestoreAndroid}
-            disabled={busy}
-            className="w-full py-1.5 px-2.5 rounded-md bg-transparent hover:bg-[#161922] border border-[#1F232C] text-[11.5px] font-medium text-[#9CA3AF] hover:text-[#F3F4F6] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer"
+            disabled={busy || snapshot.mode === "adb"}
+            title={
+              snapshot.mode === "adb"
+                ? "Tablet is already booted in Android (ADB active)"
+                : "Switch active boot slot back to Slot A (Android)"
+            }
+            className="w-full py-1.5 px-2.5 rounded-md bg-transparent hover:bg-[#161922] border border-[#1F232C] text-[11.5px] font-medium text-[#9CA3AF] hover:text-[#F3F4F6] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
-            Switch to Android
+            {snapshot.mode === "adb" ? "Already in Android" : "Switch to Android"}
           </button>
 
           <button

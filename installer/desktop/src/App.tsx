@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open, confirm, message } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowRight, Gauge } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConsoleDrawer } from "./components/ConsoleDrawer";
@@ -12,6 +12,7 @@ import { StepBackup } from "./components/StepBackup";
 import { StepDeviceRelease } from "./components/StepDeviceRelease";
 import { StepFlash } from "./components/StepFlash";
 import { StepStorage } from "./components/StepStorage";
+import { DialogKind, DialogRequest, StudioDialog } from "./components/StudioDialog";
 import { TitleBar } from "./components/TitleBar";
 import {
   BackupFileResult,
@@ -61,6 +62,38 @@ export function App() {
   });
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [gptOpen, setGptOpen] = useState(false);
+  const [dialogReq, setDialogReq] = useState<DialogRequest | null>(null);
+  const dialogResolveRef = useRef<((accepted: boolean) => void) | null>(null);
+
+  const openDialog = useCallback((req: DialogRequest): Promise<boolean> => {
+    return new Promise((resolve) => {
+      dialogResolveRef.current = resolve;
+      setDialogReq(req);
+    });
+  }, []);
+
+  const showAlert = useCallback(
+    (body: string, title = "Pipa Dual-Boot Studio", kind: DialogKind = "info") =>
+      openDialog({ title, body, kind, isConfirm: false }),
+    [openDialog]
+  );
+
+  const showConfirm = useCallback(
+    (
+      body: string,
+      title = "Confirm Action",
+      kind: DialogKind = "warning",
+      confirmLabel = "Confirm"
+    ) => openDialog({ title, body, kind, isConfirm: true, confirmLabel }),
+    [openDialog]
+  );
+
+  const handleDialogResolve = useCallback((accepted: boolean) => {
+    const res = dialogResolveRef.current;
+    dialogResolveRef.current = null;
+    setDialogReq(null);
+    res?.(accepted);
+  }, []);
   const [probe, setProbe] = useState<ProbeInfo | null>(null);
   const [probePort, setProbePort] = useState<string | null>(null);
   const [backup, setBackup] = useState<BackupSummary | null>(null);
@@ -187,7 +220,7 @@ export function App() {
       const msg = String(e);
       pushLog("ERR", msg);
       setProgress({ percent: 0, message: `Error: ${msg}`, speedMbps: null, etaSecs: null });
-      await message(msg, { title: "Pipa Dual-Boot Studio", kind: "error" });
+      await showAlert(msg, "Pipa Dual-Boot Studio", "error");
     } finally {
       setBusy(false);
       pollDevice(false);
@@ -264,17 +297,20 @@ export function App() {
       });
       setProbe(newProbe);
       setSkipRepart(true);
-      await message(
-        "Repartition complete! Next, click 'Restore Android (Slot A)' once so Android formats the smaller userdata cleanly, then continue to Step 4 & 5.",
-        { title: "Repartition Complete", kind: "info" }
+      await showAlert(
+        "Repartition complete! Next, click 'Switch to Android' once so Android formats the smaller userdata cleanly, then continue to Steps 4 & 5.",
+        "Repartition Complete",
+        "success"
       );
     });
 
   const handleFlash = async (dryRun: boolean) => {
     if (!dryRun) {
-      const ok = await confirm(
+      const ok = await showConfirm(
         "Flash Fedora 45 GNOME to Slot B (boot_b + linux + erase dtbo_b) and reboot into Fedora?\n\nYour Android Slot A (boot_a + dtbo_a) will NOT be modified.",
-        { title: "Confirm Slot B Flash", kind: "warning" }
+        "Confirm Slot B Flash",
+        "warning",
+        "Flash & Boot"
       );
       if (!ok) return;
     }
@@ -299,10 +335,20 @@ export function App() {
   };
 
   const handleRestoreAndroid = async () => {
-    const ok = await confirm("Switch active slot back to Slot A (Android / HyperOS) and reboot?", {
-      title: "Restore Android (Slot A)",
-      kind: "info",
-    });
+    if (snapshot.mode === "adb") {
+      await showAlert(
+        "Your Xiaomi Pad 6 is already booted into Android (ADB connected on Slot A).",
+        "Already on Android",
+        "info"
+      );
+      return;
+    }
+    const ok = await showConfirm(
+      "Switch active boot slot back to Slot A (Android / HyperOS) and reboot?",
+      "Switch to Android (Slot A)",
+      "info",
+      "Switch & Reboot"
+    );
     if (!ok) return;
     await runAction(async () => {
       const msgText = await invoke<string>("restore_android_slot_a");
@@ -323,7 +369,7 @@ export function App() {
     } catch (e) {
       const msg = String(e);
       pushLog("ERR", msg);
-      await message(msg, { title: "SHA-256 Verification", kind: "error" });
+      await showAlert(msg, "SHA-256 Verification", "error");
       return null;
     }
   };
@@ -341,7 +387,7 @@ export function App() {
     await runAction(async () => {
       const msgText = await invoke<string>("ram_boot_uboot", { uBootPath: target });
       pushLog("OK", msgText);
-      await message(msgText, { title: "U-Boot RAM Boot", kind: "info" });
+      await showAlert(msgText, "U-Boot RAM Boot", "success");
     });
   };
 
@@ -355,9 +401,11 @@ export function App() {
       if (typeof sel !== "string") return;
       targetDir = sel;
     }
-    const ok = await confirm(
-      `Restore stock boot_a, boot_b, dtbo_a, and dtbo_b from:\n${targetDir}\n\nMake sure the tablet is in Fastboot mode.`,
-      { title: "Confirm Stock Boot Restore", kind: "warning" }
+    const ok = await showConfirm(
+      `Restore stock boot_a and dtbo_a from:\n${targetDir}\n\nMake sure the tablet is in Fastboot or ADB mode.`,
+      "Confirm Stock Boot Restore",
+      "warning",
+      "Restore Slot A"
     );
     if (!ok) return;
     await runAction(async () => {
@@ -366,26 +414,28 @@ export function App() {
       });
       pushLog("OK", msgText);
       setRecoveryOpen(false);
-      await message(msgText, { title: "Stock Boot Restored", kind: "info" });
+      await showAlert(msgText, "Stock Boot Restored", "success");
     });
   };
 
   const handleRemoveDualBoot = async (confirmToken?: string) => {
-    const ok = await confirm(
+    const ok = await showConfirm(
       "Remove Fedora Linux & EFI ESP partitions and reclaim storage back into Android userdata?\n\nThis will erase Fedora Linux and requires Android userdata to be formatted/restored.",
-      { title: "Confirm Remove Dual-Boot", kind: "warning" }
+      "Confirm Remove Dual-Boot",
+      "error",
+      "Remove & Reclaim"
     );
     if (!ok) return;
     await runAction(async () => {
       const msgText = await invoke<string>("remove_dualboot_reclaim_storage", {
         installerBootPath: assets.installerBootImg?.path ?? null,
-        confirmToken: confirmToken ?? "RECLAIM",
+        confirmToken: confirmToken ?? "REMOVE_DUALBOOT",
       });
       pushLog("OK", msgText);
       setProbe(null);
       setSkipRepart(false);
       setRecoveryOpen(false);
-      await message(msgText, { title: "Dual-Boot Removed", kind: "info" });
+      await showAlert(msgText, "Dual-Boot Removed", "success");
     });
   };
 
@@ -526,41 +576,41 @@ export function App() {
             }}
           />
 
-          <footer className="shrink-0 bg-[#0E1014] border-t border-[#1F232C] px-7 py-3 space-y-2.5">
-            <div className="flex items-center justify-between text-xs tabular-nums">
-              <span className="text-[#9CA3AF] truncate pr-4">{progress.message}</span>
-              <div className="flex items-center gap-3 font-mono shrink-0">
+          <footer className="shrink-0 bg-[#0E1014] border-t border-[#1F232C] relative">
+            {/* Hairline top-edge progress bar */}
+            <div className="h-[2px] w-full bg-[#191D26] overflow-hidden">
+              <div
+                style={{ width: `${progress.percent}%` }}
+                className="h-full bg-[#2F81F7] transition-all duration-150"
+              />
+            </div>
+
+            <div className="px-6 py-2.5 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0 text-xs tabular-nums">
+                <span className="text-[#9CA3AF] truncate">{progress.message}</span>
                 {progress.speedMbps !== null && progress.speedMbps > 0 && (
-                  <span className="text-[11px] text-emerald-400 inline-flex items-center gap-1">
+                  <span className="text-[11px] font-mono text-emerald-400 inline-flex items-center gap-1 shrink-0">
                     <Gauge className="w-3 h-3" />
                     {progress.speedMbps.toFixed(1)} MB/s
                   </span>
                 )}
                 {progress.etaSecs !== null && progress.etaSecs > 0 && (
-                  <span className="text-[11px] text-[#9CA3AF]">ETA {progress.etaSecs}s</span>
+                  <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
+                    {progress.etaSecs}s
+                  </span>
                 )}
                 {progress.percent > 0 && (
-                  <span className="text-[#F3F4F6] font-medium">{Math.round(progress.percent)}%</span>
+                  <span className="text-[11px] font-mono text-[#F3F4F6] font-medium shrink-0">
+                    {Math.round(progress.percent)}%
+                  </span>
                 )}
               </div>
-            </div>
 
-            <div className="h-1 w-full rounded-full bg-[#1C2029] overflow-hidden">
-              <div
-                style={{ width: `${progress.percent}%` }}
-                className="h-full rounded-full bg-[#2F81F7] transition-all duration-150"
-              />
-            </div>
-
-            <div className="flex items-center justify-between pt-0.5">
-              <span className="text-[11px] text-[#6B7280]">
-                Xiaomi Pad 6 (<code className="font-mono text-[#9CA3AF]">pipa</code>) · Slot B Provisioner
-              </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => navigateStep(step - 1)}
                   disabled={step === 0}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#161922] hover:bg-[#1D212D] border border-[#222630] text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-[#161922] hover:bg-[#1D212D] border border-[#222630] text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Back
@@ -568,7 +618,7 @@ export function App() {
                 <button
                   onClick={() => navigateStep(step + 1)}
                   disabled={step === STEPS.length - 1}
-                  className="px-4 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
                 >
                   Continue
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -598,6 +648,8 @@ export function App() {
         probe={probe}
         onClose={() => setGptOpen(false)}
       />
+
+      <StudioDialog dialog={dialogReq} onResolve={handleDialogResolve} />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Copy, Terminal, Trash2 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LogEvent } from "../types";
 
 interface Props {
@@ -12,12 +12,34 @@ interface Props {
 
 export function ConsoleDrawer({ logs, visible, onToggle, onClear, onCopy }: Props) {
   const endRef = useRef<HTMLDivElement>(null);
+  const [heightPx, setHeightPx] = useState(84);
+  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     if (visible) {
       endRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [logs.length, visible]);
+
+  const startResize = (e: React.MouseEvent) => {
+    if (!visible) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = heightPx;
+    setDragging(true);
+
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(72, Math.min(440, startH + (startY - ev.clientY)));
+      setHeightPx(next);
+    };
+    const onUp = () => {
+      setDragging(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const levelMeta = (lvl: string) => {
     switch (lvl.toUpperCase()) {
@@ -33,7 +55,24 @@ export function ConsoleDrawer({ logs, visible, onToggle, onClear, onCopy }: Prop
   };
 
   return (
-    <div className="shrink-0 bg-[#090B0E]">
+    <div className="shrink-0 bg-[#090B0E] relative">
+      {/* Top Drag-to-Resize Handle */}
+      {visible && (
+        <div
+          onMouseDown={startResize}
+          title="Drag vertically to resize log drawer"
+          className={`h-1.5 -mt-0.5 w-full cursor-ns-resize transition-colors flex items-center justify-center group ${
+            dragging ? "bg-[#2F81F7]/40" : "hover:bg-[#2F81F7]/25"
+          }`}
+        >
+          <span
+            className={`w-10 h-0.5 rounded-full transition-colors ${
+              dragging ? "bg-[#2F81F7]" : "bg-[#262B36] group-hover:bg-[#4B5563]"
+            }`}
+          />
+        </div>
+      )}
+
       <div
         className={`h-8 px-5 flex items-center justify-between bg-[#0E1014] border-t border-[#1F232C] ${
           visible ? "border-b border-[#1F232C]" : ""
@@ -77,7 +116,10 @@ export function ConsoleDrawer({ logs, visible, onToggle, onClear, onCopy }: Prop
       </div>
 
       {visible && (
-        <div className="bg-[#090B0E] h-28 overflow-y-auto px-5 py-2 font-mono text-[11px] leading-5 select-text">
+        <div
+          style={{ height: `${heightPx}px` }}
+          className="bg-[#090B0E] overflow-y-auto px-5 py-2 font-mono text-[11px] leading-5 select-text"
+        >
           {logs.length === 0 ? (
             <div className="text-[#525866]">Awaiting USB events &amp; hardware telemetry...</div>
           ) : (
