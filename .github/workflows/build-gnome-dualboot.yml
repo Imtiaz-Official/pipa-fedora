@@ -328,29 +328,65 @@ jobs:
     needs: [build-kernel, build-libcamera, build-uboot, build-dualboot-apk, build-installer-boot, build-desktop-studio, build-gnome-image]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
       - name: Download all build artifacts
         uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      - name: Get current date
-        id: date
-        run: echo "date=$(date +'%Y%m%d-%H%M')" >> $GITHUB_OUTPUT
+      - name: Prepare dynamic changelog & SHA-256 checksums
+        id: meta
+        shell: bash
+        run: |
+          date_tag="$(date +'%Y%m%d-%H%M')"
+          tag="f45-gnome-${date_tag}"
+          echo "date=${date_tag}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+          (
+            cd dist
+            sha256sum * > SHA256SUMS.txt
+          )
+
+          prev_tag=$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)
+          if [ -n "$prev_tag" ]; then
+            commits=$(git log "${prev_tag}..HEAD" --pretty=format:"- %s (%h)" --no-merges | head -n 50)
+            compare_line="Full Diff: https://github.com/${{ github.repository }}/compare/${prev_tag}...${tag}"
+          else
+            commits=$(git log -n 30 --pretty=format:"- %s (%h)" --no-merges)
+            compare_line=""
+          fi
+
+          {
+            echo "Automated CI build for Xiaomi Pad 6 (\`pipa\`)."
+            echo ""
+            echo "### What Changed"
+            echo "$commits"
+            [ -n "$compare_line" ] && echo "" && echo "$compare_line"
+            echo ""
+            echo "### Included Components"
+            echo "- **Pipa Dual-Boot Studio v2.0** (\`PipaDualBootStudio-Windows-Setup.exe\`, \`Portable.exe\`, \`.AppImage\`, \`.deb\`) — Native Tauri v2 + Rust desktop installer & recovery utility."
+            echo "- **Zero-TWRP RAM Agent & CLI (\`PipaDualBoot-Installer.zip\` + \`pipa-installer-boot.img\`):** USB gadget probe/backup/repartition/first-boot provisioning."
+            echo "- **Fedora 45 GNOME** (\`boot-gnome.img\` + full unsplit \`pipa-fedora-45-gnome-*.zip\` / \`.tar.zst\`) with \`cma=384M\`, patched \`libcamera\` (\`0.7.2-7.pipa\`), \`ibus\` Wayland OSK fix, and \`ssc-accel\` rotation."
+            echo "- **Kernel \`kernel-pipa 7.1.7-2.pipa.fc45\`**, **\`PipaDualBootSwitcher.apk\`**, and **\`u-boot-pipa.img\`**."
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo "\`\`\`text"
+            cat dist/SHA256SUMS.txt
+            echo "\`\`\`"
+          } > release_body.md
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2.6.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: f45-gnome-${{ steps.date.outputs.date }}
-          name: Fedora 45 GNOME + DualBoot (${{ steps.date.outputs.date }})
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Fedora 45 GNOME + DualBoot (${{ steps.meta.outputs.date }})
+          body_path: release_body.md
+          generate_release_notes: true
           files: dist/*
           draft: false
-          body: |
-            Automated CI build for Xiaomi Pad 6 (`pipa`):
-            - **Pipa Dual-Boot Studio v2.0** (`PipaDualBootStudio-Windows-Setup.exe`, `PipaDualBootStudio-Windows-Portable.exe`, `PipaDualBootStudio-Linux-x86_64.AppImage`, `PipaDualBootStudio-Linux-amd64.deb`) — Flagship native Tauri v2 + Rust + React/Tailwind desktop installer (no Python required), featuring live ADB/Fastboot/USB-Serial diagnostics, SHA-256 verified PC backup, interactive UFS storage sizing, PC-detected timezone & Wi-Fi provisioning, and `pipa-installer-boot.img` Zero-TWRP automation.
-            - **Companion CLI / Lightweight Installer (`PipaDualBoot-Installer.zip` + `pipa-installer-boot.img`)** — Headless CLI / Tkinter fallback (`install-dualboot.bat` / `install-dualboot.sh`).
-            - **Fedora 45 GNOME** (`boot-gnome.img` + full unsplit `pipa-fedora-45-gnome-*.zip` / `.tar.zst`) with `cma=384M` camera DMA buffer pool, patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` GPU SoftISP), `ibus`/`ibus-gtk4` Wayland OSK fix, `ssc-accel` auto-rotation udev rule & persist sensor seeding, `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM rotation permissions, and safe **Reboot to Android** launcher.
-            - **Patched `kernel-pipa 7.1.7-2.pipa.fc45`** (`CONFIG_VIDEO_OV13B10=m` + V4L2 selection API, `hi846` reset sequencing fix, `nanosic-hex.patch`, 9.5V PPS `sc8551` fast-charging DTOs).
-            - **`PipaDualBootSwitcher.apk`** (`io.pipa.dualboot` — Magisk/KernelSU A/B switcher + exact byte-aligned Partition Calculator + Boot/DTBO backup + Quick Settings tile).
-            - **`u-boot-pipa.img`** (mainline U-Boot for `qcom/sm8250-xiaomi-pipa`, testable with `fastboot boot u-boot-pipa.img`).
