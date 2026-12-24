@@ -137,7 +137,7 @@ fun ColumnScope.FedoraSetupContent(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Encrypted F2FS userdata cannot be shrunk while Android is booted. Copy /sdcard/Download/PipaDualBoot/ (boot_a.img, dtbo_a.img, and repartition_twrp.sh) to your PC BEFORE running in TWRP, because repartitioning erases /sdcard.",
+            text = "Encrypted F2FS userdata cannot be shrunk while Android is booted. Copy /sdcard/Download/PipaDualBoot/ (boot${pipaStatus.activeSlotSuffix}.img, dtbo${pipaStatus.activeSlotSuffix}.img, and repartition_twrp.sh) to your PC BEFORE running in TWRP, because repartitioning erases /sdcard.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -253,8 +253,12 @@ fun ColumnScope.FedoraSetupContent(viewModel: MainViewModel) {
 
     Spacer(Modifier.height(16.dp))
 
-    // 3. In-App Slot B + Linux Flasher
-    DataCard(title = stringResource(R.string.inapp_flasher_title)) {
+    // 3. In-App Inactive Slot (Linux) + Linux Partition Flasher
+    DataCard(title = "In-App ${pipaStatus.inactiveSlotLabel} (Linux) Flasher") {
+        DataRow(
+            "Target Boot Slot",
+            "${pipaStatus.inactiveSlotLabel} (boot${pipaStatus.inactiveSlotSuffix})"
+        )
         HasStatusDataRow(
             label = "Target Linux Partition",
             value = if (pipaStatus.hasLinuxPartition) pipaStatus.linuxSizeGiB else "Missing (repartition first)",
@@ -287,7 +291,7 @@ fun ColumnScope.FedoraSetupContent(viewModel: MainViewModel) {
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = clearDtboB, onCheckedChange = { clearDtboB = it })
-            Text("Clear dtbo_b (required for mainline kernel/U-Boot)", style = MaterialTheme.typography.bodySmall)
+            Text("Clear dtbo${pipaStatus.inactiveSlotSuffix} (required for mainline kernel/U-Boot)", style = MaterialTheme.typography.bodySmall)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = applyFirstBoot, onCheckedChange = { applyFirstBoot = it })
@@ -313,16 +317,16 @@ fun ColumnScope.FedoraSetupContent(viewModel: MainViewModel) {
             enabled = !isRefreshing && pipaStatus.hasLinuxPartition && (selectedZipPath != null || selectedZipUri != null),
             onClick = { showFlashConfirm = true }
         ) {
-            Text(stringResource(R.string.flash_fedora_slot_b))
+            Text("Flash Fedora Zip to ${pipaStatus.inactiveSlotLabel} & Linux")
         }
     }
 
     if (showFlashConfirm) {
         AlertDialog(
             onDismissRequest = { showFlashConfirm = false },
-            title = { Text("Flash Fedora to Slot B?") },
+            title = { Text("Flash Fedora to ${pipaStatus.inactiveSlotLabel}?") },
             text = {
-                Text("This will write boot.img to boot_b, stream root.img to /dev/block/by-name/linux, and keep Slot A Android untouched.")
+                Text("This will write boot.img to boot${pipaStatus.inactiveSlotSuffix}, stream root.img to /dev/block/by-name/linux, and keep ${pipaStatus.activeSlotLabel} Android untouched.")
             },
             confirmButton = {
                 Button(onClick = {

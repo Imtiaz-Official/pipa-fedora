@@ -209,6 +209,39 @@ class TestPipaDualBootInstaller(unittest.TestCase):
         self.assertIn("sgdisk -v /dev/sda", script)
         self.assertIn("OK RECLAIM_DONE ud=${ud_num}:${ud_start_lba}-${last_usable_lba}", script)
 
+    def test_installer_agent_dtbo_state_and_slot_b_backup(self):
+        agent_path = Path(__file__).resolve().parent.parent / "initramfs" / "pipa-installer-agent.sh"
+        script = agent_path.read_text(encoding="utf-8")
+        self.assertIn("dtbo_state()", script)
+        self.assertIn("DTBO_A_STATE=${dtbo_a_state}", script)
+        self.assertIn("DTBO_B_STATE=${dtbo_b_state}", script)
+        self.assertIn("boot_b)", script)
+        self.assertIn("find_part_dev boot_b", script)
+        self.assertIn("dtbo_b)", script)
+        self.assertIn("find_part_dev dtbo_b", script)
+
+    def test_switch_to_android_dynamic_slot(self):
+        switcher_path = (
+            Path(__file__).resolve().parent.parent.parent
+            / "mkosi.skeleton"
+            / "usr"
+            / "local"
+            / "bin"
+            / "pipa-switch-to-android"
+        )
+        script = switcher_path.read_text(encoding="utf-8")
+        self.assertIn("qbootctl -c", script)
+        self.assertIn("/proc/cmdline", script)
+        self.assertIn("slot_suffix=", script)
+        self.assertIn("target_slot", script)
+        self.assertNotIn("qbootctl -b a", script)
+        self.assertNotIn("qbootctl -n a", script)
+        self.assertNotIn("qbootctl -s a", script)
+        self.assertIn('qbootctl -b ${target_slot}', script)
+        self.assertIn('qbootctl -n ${target_slot}', script)
+        self.assertIn('qbootctl -s ${target_slot}', script)
+        self.assertIn("Switch active boot slot to Slot ${target_slot^^} (Android) and reboot now?", script)
+
 
 if __name__ == "__main__":
     unittest.main()

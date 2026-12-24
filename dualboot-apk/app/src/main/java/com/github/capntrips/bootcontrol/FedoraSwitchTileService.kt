@@ -19,7 +19,8 @@ class FedoraSwitchTileService : TileService() {
             state = Tile.STATE_INACTIVE
             label = getString(R.string.tile_boot_fedora)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                subtitle = getString(R.string.slot_b_os)
+                val active = PipaDualBootHelper.activeSlotSuffix()
+                subtitle = if (active == "_a") "Slot B (Linux)" else "Slot A (Linux)"
             }
             updateTile()
         }

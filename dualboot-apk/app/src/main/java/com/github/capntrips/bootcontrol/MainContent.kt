@@ -101,7 +101,7 @@ fun ColumnScope.MainContent(
     }
     Spacer(Modifier.height(16.dp))
     SlotCard(
-        title = stringResource(R.string.slot_a),
+        title = stringResource(if (uiState.slotSuffix == "_b") R.string.slot_a_linux else R.string.slot_a),
         viewModel=viewModel,
         navController=navController,
         slotStateFlow = uiState.slotA,
@@ -111,7 +111,7 @@ fun ColumnScope.MainContent(
     )
     Spacer(Modifier.height(16.dp))
     SlotCard(
-        title = stringResource(R.string.slot_b),
+        title = stringResource(if (uiState.slotSuffix == "_b") R.string.slot_b_android else R.string.slot_b),
         viewModel=viewModel,
         navController=navController,
         slotStateFlow = uiState.slotB,
@@ -132,7 +132,7 @@ fun ColumnScope.MainContent(
                 shape = RoundedCornerShape(4.dp),
                 onClick = { viewModel.switchAndReboot(context, targetSlot) }
             ) {
-                Text(stringResource(if (targetSlot == 1) R.string.switch_reboot_fedora else R.string.switch_reboot_android))
+                Text("${stringResource(R.string.switch_reboot_fedora)} (${pipaStatus.inactiveSlotLabel})")
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(

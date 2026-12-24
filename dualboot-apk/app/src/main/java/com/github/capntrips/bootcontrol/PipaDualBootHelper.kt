@@ -21,7 +21,11 @@ data class PipaDualBootStatus(
     val dataUsedBytes: Long = 0L,
     val discoveredZips: List<String> = emptyList(),
     val backupPath: String = "/sdcard/Download/PipaDualBoot",
-    val hasBackup: Boolean = false
+    val hasBackup: Boolean = false,
+    val activeSlotSuffix: String = "_a",
+    val inactiveSlotSuffix: String = "_b",
+    val activeSlotLabel: String = "Slot A",
+    val inactiveSlotLabel: String = "Slot B"
 )
 
 data class PipaProvisionConfig(
@@ -62,11 +66,24 @@ object PipaDualBootHelper {
     fun formatGiB(bytes: Long): String =
         if (bytes > 0L) String.format("%.1f GiB", bytes.toDouble() / ONE_GIB) else "N/A"
 
+    fun activeSlotSuffix(): String {
+        val raw = Shell.cmd("getprop ro.boot.slot_suffix").exec().out.firstOrNull()?.trim()
+        return if (raw == "_b") "_b" else "_a"
+    }
+
+    fun inactiveSlotSuffix(active: String = activeSlotSuffix()): String =
+        if (active == "_b") "_a" else "_b"
+
+    fun slotLabel(suffix: String): String =
+        if (suffix == "_b") "Slot B" else "Slot A"
+
     fun probe(): PipaDualBootStatus {
+        val active = activeSlotSuffix()
+        val inactive = inactiveSlotSuffix(active)
         val res = Shell.cmd(
             "if [ -e /dev/block/by-name/linux ]; then echo LINUX_OK; blockdev --getsize64 /dev/block/by-name/linux 2>/dev/null || echo 0; else echo LINUX_NO; echo 0; fi",
             "if [ -e /dev/block/by-name/esp ]; then echo ESP_OK; blockdev --getsize64 /dev/block/by-name/esp 2>/dev/null || echo 0; elif [ -e /dev/block/by-name/fedora_esp ]; then echo ESP_OK; blockdev --getsize64 /dev/block/by-name/fedora_esp 2>/dev/null || echo 0; else echo ESP_NO; echo 0; fi",
-            "if [ -s $BACKUP_DIR/boot_a.img ] && [ -s $BACKUP_DIR/dtbo_a.img ]; then echo BAK_OK; else echo BAK_NO; fi",
+            "if [ -s $BACKUP_DIR/boot${active}.img ] && [ -s $BACKUP_DIR/dtbo${active}.img ]; then echo BAK_OK; elif [ -s $BACKUP_DIR/boot_a.img ] && [ -s $BACKUP_DIR/dtbo_a.img ]; then echo BAK_OK; else echo BAK_NO; fi",
             "cat /sys/class/block/sda/size 2>/dev/null || echo 0",
             "UD=\$(basename \$(readlink -f /dev/block/by-name/userdata 2>/dev/null)); echo \"\$UD\"; cat \"/sys/class/block/\$UD/start\" 2>/dev/null || echo 0; cat \"/sys/class/block/\$UD/size\" 2>/dev/null || echo 0",
             "df -k /data 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f3",
@@ -99,7 +116,11 @@ object PipaDualBootHelper {
             dataUsedBytes = dataUsedKb * 1024L,
             discoveredZips = zips,
             backupPath = BACKUP_DIR,
-            hasBackup = hasBackup
+            hasBackup = hasBackup,
+            activeSlotSuffix = active,
+            inactiveSlotSuffix = inactive,
+            activeSlotLabel = slotLabel(active),
+            inactiveSlotLabel = slotLabel(inactive)
         )
     }
 
@@ -260,6 +281,7 @@ object PipaDualBootHelper {
         onProgress: (FlashProgress) -> Unit
     ): Pair<Boolean, String> {
         val status = probe()
+        val targetSuffix = status.inactiveSlotSuffix
         if (!status.hasLinuxPartition || status.linuxBytes <= 0L) {
             return false to "Linux partition (/dev/block/by-name/linux) is missing."
         }
@@ -268,24 +290,24 @@ object PipaDualBootHelper {
         }
 
         if (zipUri != null) {
-            val res = flashFromUri(context, zipUri, status.linuxBytes, onProgress)
+            val res = flashFromUri(context, zipUri, status.linuxBytes, targetSuffix, onProgress)
             if (!res.first) return res
         } else if (!zipPath.isNullOrBlank()) {
-            val res = flashFromRootPath(zipPath, status.linuxBytes, onProgress)
+            val res = flashFromRootPath(zipPath, status.linuxBytes, targetSuffix, onProgress)
             if (!res.first) return res
         } else {
             return false to "Select a pipa-fedora-*.zip file first."
         }
 
         if (clearDtboB) {
-            onProgress(FlashProgress("Clearing dtbo_b (prevents stock DTBO conflict)...", 0.92f))
+            onProgress(FlashProgress("Clearing dtbo${targetSuffix} (prevents stock DTBO conflict)...", 0.92f))
             val dtboRes = Shell.cmd(
-                "SZ=\$(blockdev --getsize64 /dev/block/by-name/dtbo_b 2>/dev/null || echo 33554432)",
+                "SZ=\$(blockdev --getsize64 /dev/block/by-name/dtbo${targetSuffix} 2>/dev/null || echo 33554432)",
                 "CNT=\$((SZ / 4096))",
-                "dd if=/dev/zero of=/dev/block/by-name/dtbo_b bs=4096 count=\"\$CNT\" conv=fsync 2>&1"
+                "dd if=/dev/zero of=/dev/block/by-name/dtbo${targetSuffix} bs=4096 count=\"\$CNT\" conv=fsync 2>&1"
             ).exec()
             if (!dtboRes.isSuccess) {
-                return false to "boot_b/linux flashed, but dtbo_b erase failed: ${(dtboRes.err + dtboRes.out).joinToString(" ")}"
+                return false to "boot${targetSuffix}/linux flashed, but dtbo${targetSuffix} erase failed: ${(dtboRes.err + dtboRes.out).joinToString(" ")}"
             }
         }
 
@@ -298,12 +320,13 @@ object PipaDualBootHelper {
         }
 
         onProgress(FlashProgress("Done! Ready to switch & reboot to Fedora.", 1.0f))
-        return true to "Flashed boot_b + linux${if (clearDtboB) " + cleared dtbo_b" else ""}${if (applyFirstBoot) " + applied user config" else ""}."
+        return true to "Flashed boot${targetSuffix} + linux${if (clearDtboB) " + cleared dtbo${targetSuffix}" else ""}${if (applyFirstBoot) " + applied user config" else ""}."
     }
 
     private fun flashFromRootPath(
         zipPath: String,
         linuxBytes: Long,
+        targetSuffix: String,
         onProgress: (FlashProgress) -> Unit
     ): Pair<Boolean, String> {
         val qPath = shQuote(zipPath)
@@ -334,12 +357,12 @@ object PipaDualBootHelper {
             return false to "root.img (${formatGiB(rootEntrySize)}) exceeds linux partition (${formatGiB(linuxBytes)})."
         }
 
-        onProgress(FlashProgress("Flashing boot.img to boot_b...", 0.12f))
+        onProgress(FlashProgress("Flashing boot.img to boot${targetSuffix}...", 0.12f))
         val bootRes = Shell.cmd(
-            "unzip -p $qPath ${shQuote(bootEntry)} | dd of=/dev/block/by-name/boot_b bs=4096 conv=fsync 2>&1"
+            "unzip -p $qPath ${shQuote(bootEntry)} | dd of=/dev/block/by-name/boot${targetSuffix} bs=4096 conv=fsync 2>&1"
         ).exec()
         if (!bootRes.isSuccess) {
-            return false to "Failed flashing boot_b: ${(bootRes.err + bootRes.out).joinToString(" ")}"
+            return false to "Failed flashing boot${targetSuffix}: ${(bootRes.err + bootRes.out).joinToString(" ")}"
         }
 
         onProgress(FlashProgress("Writing root.img (${formatGiB(rootEntrySize)}) to linux...", 0.20f, "Do not reboot"))
@@ -356,6 +379,7 @@ object PipaDualBootHelper {
         context: Context,
         uri: Uri,
         linuxBytes: Long,
+        targetSuffix: String,
         onProgress: (FlashProgress) -> Unit
     ): Pair<Boolean, String> {
         val resolver = context.contentResolver
@@ -369,15 +393,15 @@ object PipaDualBootHelper {
             while (entry != null) {
                 val baseName = entry.name.substringAfterLast('/')
                 if (!entry.isDirectory && baseName == "boot.img") {
-                    onProgress(FlashProgress("Flashing boot.img to boot_b...", 0.12f))
+                    onProgress(FlashProgress("Flashing boot.img to boot${targetSuffix}...", 0.12f))
                     val bootTmp = File(context.cacheDir, "pipa_boot_tmp.img")
                     bootTmp.outputStream().use { out -> zis.copyTo(out, 65536) }
                     val res = Shell.cmd(
-                        "dd if=${shQuote(bootTmp.absolutePath)} of=/dev/block/by-name/boot_b bs=4096 conv=fsync 2>&1"
+                        "dd if=${shQuote(bootTmp.absolutePath)} of=/dev/block/by-name/boot${targetSuffix} bs=4096 conv=fsync 2>&1"
                     ).exec()
                     bootTmp.delete()
                     if (!res.isSuccess) {
-                        return false to "Failed flashing boot_b: ${(res.err + res.out).joinToString(" ")}"
+                        return false to "Failed flashing boot${targetSuffix}: ${(res.err + res.out).joinToString(" ")}"
                     }
                     flashedBoot = true
                 } else if (!entry.isDirectory && baseName == "root.img") {
@@ -424,13 +448,14 @@ object PipaDualBootHelper {
     }
 
     fun backupBootAndDtbo(): Pair<Boolean, String> {
+        val active = activeSlotSuffix()
         val res = Shell.cmd(
             "mkdir -p $BACKUP_DIR",
-            "dd if=/dev/block/by-name/boot_a of=$BACKUP_DIR/boot_a.img bs=4096 2>&1",
-            "dd if=/dev/block/by-name/dtbo_a of=$BACKUP_DIR/dtbo_a.img bs=4096 2>&1"
+            "dd if=/dev/block/by-name/boot${active} of=$BACKUP_DIR/boot${active}.img bs=4096 2>&1",
+            "dd if=/dev/block/by-name/dtbo${active} of=$BACKUP_DIR/dtbo${active}.img bs=4096 2>&1"
         ).exec()
         return if (res.isSuccess) {
-            true to "Saved boot_a.img & dtbo_a.img to $BACKUP_DIR"
+            true to "Saved boot${active}.img & dtbo${active}.img to $BACKUP_DIR"
         } else {
             false to (res.err.joinToString("\n").ifBlank { res.out.joinToString("\n") })
         }

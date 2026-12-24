@@ -109,6 +109,22 @@ handle_probe() {
     lx_dev="$(find_part_dev linux || true)"
     esp_dev="$(find_part_dev esp || true)"
 
+    dtbo_state() {
+        d="$1"
+        if [ -z "$d" ] || [ ! -b "$d" ]; then
+            echo "unknown"
+            return
+        fi
+        if [ "$(dd if="$d" bs=64 count=1 2>/dev/null | tr -d '\0' | wc -c)" -gt 0 ]; then
+            echo "stock"
+        else
+            echo "empty"
+        fi
+    }
+
+    dtbo_a_state="$(dtbo_state "$dtbo_a")"
+    dtbo_b_state="$(dtbo_state "$dtbo_b")"
+
     if sgdisk -v /dev/sda >/dev/null 2>&1; then
         sg_ok="OK"
     else
@@ -130,6 +146,8 @@ handle_probe() {
         echo "USERDATA_DEV=${ud_dev}"
         echo "LINUX_DEV=${lx_dev}"
         echo "ESP_DEV=${esp_dev}"
+        echo "DTBO_A_STATE=${dtbo_a_state}"
+        echo "DTBO_B_STATE=${dtbo_b_state}"
 
         for pdir in /sys/class/block/sda[0-9]*; do
             [ -d "$pdir" ] || continue
@@ -170,6 +188,12 @@ handle_backup() {
             ;;
         dtbo_a)
             src="$(find_part_dev dtbo_a || true)"
+            ;;
+        boot_b)
+            src="$(find_part_dev boot_b || true)"
+            ;;
+        dtbo_b)
+            src="$(find_part_dev dtbo_b || true)"
             ;;
         *)
             usb_send "ERR unknown backup target: $what"

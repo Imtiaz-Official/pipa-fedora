@@ -12,7 +12,7 @@ Features:
   - Auto-locates or downloads official Google Android Platform Tools (adb & fastboot).
   - Strict device guard: aborts unless fastboot product == "pipa".
   - Zero-TWRP RAM-only installer image (pipa-installer-boot.img) over USB serial:
-      * Mandatory SHA-256 verified PC backups (gpt_sda.bin, boot_a.img, dtbo_a.img)
+      * Mandatory SHA-256 verified PC backups (gpt_sda.bin, boot_<android>.img, dtbo_<android>.img)
       * Byte/sector-exact 1 MiB-aligned sgdisk repartitioning (auto-skipped if linux exists)
       * First-boot account, hostname, timezone, auto-login, and Wi-Fi provisioning
   - Safe testing modes: --probe-only, --backup-only, --dry-run, --restore-android.
@@ -228,6 +228,8 @@ class ProbeInfo:
     linux_dev: str
     esp_dev: str
     partitions: List[PartitionEntry]
+    dtbo_a_state: str = "unknown"
+    dtbo_b_state: str = "unknown"
 
     @property
     def disk_gib(self) -> float:
@@ -344,7 +346,71 @@ def parse_probe_lines(lines: List[str]) -> ProbeInfo:
         linux_dev=kv.get("LINUX_DEV", ""),
         esp_dev=kv.get("ESP_DEV", ""),
         partitions=parts,
+        dtbo_a_state=kv.get("DTBO_A_STATE", "unknown").strip().lower() or "unknown",
+        dtbo_b_state=kv.get("DTBO_B_STATE", "unknown").strip().lower() or "unknown",
     )
+
+
+def opposite_slot(slot: str) -> str:
+    """Return the opposite A/B slot ('a' <-> 'b')."""
+    s = (slot or "").strip().lower().lstrip("_")
+    if s == "a":
+        return "b"
+    if s == "b":
+        return "a"
+    raise ValueError(f"Invalid A/B slot {slot!r}; expected 'a' or 'b'.")
+
+
+def detect_slots(
+    tools: Optional["ToolRunner"],
+    probe: Optional[ProbeInfo] = None,
+    override_android_slot: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    """
+    Determine (android_slot, linux_slot, source) dynamically.
+    Priority:
+      1. Manual override ('a' or 'b')
+      2. ADB `getprop ro.boot.slot_suffix`
+      3. Probe `dtbo_a_state` / `dtbo_b_state` (stock vs empty)
+      4. Fastboot `current-slot` (only when !probe.has_linux)
+      5. Default fallback ('a', 'b', 'default')
+    """
+    ov = (override_android_slot or "").strip().lower().lstrip("_")
+    if ov and ov != "auto":
+        if ov not in ("a", "b"):
+            raise ValueError(f"Invalid override_android_slot {override_android_slot!r}; expected 'a', 'b', or 'auto'.")
+        return ov, opposite_slot(ov), "manual"
+
+    if tools is not None and getattr(tools, "adb", None):
+        try:
+            if tools.adb_devices():
+                res = tools._run([tools.adb, "shell", "getprop", "ro.boot.slot_suffix"], timeout=8)
+                if getattr(res, "returncode", 0) == 0:
+                    suffix = (res.stdout or "").strip().lower().lstrip("_")
+                    if suffix in ("a", "b"):
+                        return suffix, opposite_slot(suffix), "adb"
+        except Exception:
+            pass
+
+    if probe is not None:
+        a_st = (probe.dtbo_a_state or "").strip().lower()
+        b_st = (probe.dtbo_b_state or "").strip().lower()
+        if a_st == "stock" and b_st == "empty":
+            return "a", "b", "probe"
+        if b_st == "stock" and a_st == "empty":
+            return "b", "a", "probe"
+
+    has_linux = bool(probe and probe.has_linux)
+    if not has_linux and tools is not None and getattr(tools, "fastboot", None):
+        try:
+            if tools.fastboot_devices():
+                fb_slot = (tools.fastboot_getvar("current-slot") or "").strip().lower().lstrip("_")
+                if fb_slot in ("a", "b"):
+                    return fb_slot, opposite_slot(fb_slot), "fastboot"
+        except Exception:
+            pass
+
+    return "a", "b", "default"
 
 
 def compute_repartition_plan(
@@ -1334,30 +1400,49 @@ class ToolRunner:
             "Tablet not detected in Fastboot mode. Hold Volume Down + Power until FASTBOOT appears."
         )
 
-    def fastboot_boot_ram(self, boot_img: Path, allow_erase_dtbo_b: bool = False) -> None:
+    def fastboot_boot_ram(
+        self,
+        boot_img: Path,
+        target_slot: str = "b",
+        allow_erase_target_dtbo: bool = True,
+    ) -> None:
         assert self.fastboot
+        target = (target_slot or "b").strip().lower().lstrip("_")
+        if target not in ("a", "b"):
+            raise ValueError(f"Invalid target_slot {target_slot!r}; expected 'a' or 'b'.")
+        android_slot = opposite_slot(target)
+        dtbo_part = f"dtbo_{target}"
+
         slot = self.verify_pipa_fastboot()
-        if slot and slot.lower() != "b":
-            self.log("INFO", f"Active slot is '{slot}'; switching temporarily to Slot B for mainline fastboot boot (Slot A Android stays untouched)...")
-            self.fastboot_set_active("b")
+        if slot and slot.strip().lower().lstrip("_") != target:
+            self.log(
+                "INFO",
+                f"Active slot is '{slot}'; switching temporarily to Slot {target.upper()} for mainline fastboot boot "
+                f"(Slot {android_slot.upper()} Android stays untouched)...",
+            )
+            self.fastboot_set_active(target)
         self.log("INFO", f"Booting RAM-only image: {boot_img.name} (does not modify flash)...")
         res = self._run([self.fastboot, "boot", str(boot_img)], timeout=60)
         if res.returncode != 0:
             raise RuntimeError(f"fastboot boot failed: {res.stderr.strip() or res.stdout.strip()}")
         self.log("OK", "Installer image booted into RAM. Waiting for USB serial...")
 
-        # Wait up to 11s: exit immediately if VID_0525 serial appears, or retry with erase dtbo_b
+        # Wait up to 11s: exit immediately if VID_0525 serial appears, or retry with erase dtbo_<target_slot>
         # ONLY if tablet truly bounced back into working fastboot after >= 6s.
-        if allow_erase_dtbo_b:
+        if allow_erase_target_dtbo:
             t0 = time.monotonic()
             while time.monotonic() - t0 < 11.0:
                 if discover_serial_ports(include_generic_usb=False):
                     return
                 if (time.monotonic() - t0) >= 6.0 and self.fastboot_devices():
                     if self.fastboot_getvar("product"):
-                        self.log("WARN", "Stock dtbo_b prevented mainline kernel boot; erasing dtbo_b (Slot B only) and retrying RAM boot...")
-                        self.fastboot_erase("dtbo_b")
-                        self.fastboot_set_active("b")
+                        self.log(
+                            "WARN",
+                            f"Stock {dtbo_part} prevented mainline kernel boot; erasing {dtbo_part} "
+                            f"(Slot {target.upper()} only) and retrying RAM boot...",
+                        )
+                        self.fastboot_erase(dtbo_part)
+                        self.fastboot_set_active(target)
                         res2 = self._run([self.fastboot, "boot", str(boot_img)], timeout=60)
                         if res2.returncode != 0:
                             raise RuntimeError(f"fastboot boot retry failed: {res2.stderr.strip() or res2.stdout.strip()}")
@@ -1536,11 +1621,33 @@ class DualBootOrchestrator:
         self.probe_info: Optional[ProbeInfo] = None
         self.agent_port: Optional[str] = None
         self.backup_dir: Optional[Path] = None
+        self.override_android_slot: Optional[str] = None
+        self.android_slot: str = "a"
+        self.linux_slot: str = "b"
+        self.slot_source: str = "default"
+
+    def resolve_slots(
+        self,
+        override_android_slot: Optional[str] = None,
+        probe: Optional[ProbeInfo] = None,
+    ) -> Tuple[str, str, str]:
+        ov = override_android_slot if override_android_slot is not None else self.override_android_slot
+        p = probe if probe is not None else self.probe_info
+        a_slot, l_slot, src = detect_slots(self.tools, probe=p, override_android_slot=ov)
+        if src != "default":
+            self.android_slot, self.linux_slot, self.slot_source = a_slot, l_slot, src
+            return a_slot, l_slot, src
+        ov_norm = (ov or "").strip().lower().lstrip("_")
+        if self.slot_source != "default" and ov_norm in ("", "auto"):
+            return self.android_slot, self.linux_slot, self.slot_source
+        self.android_slot, self.linux_slot, self.slot_source = "a", "b", "default"
+        return "a", "b", "default"
 
     def connect_or_boot_agent(
         self,
         installer_boot_img: Optional[Path],
         preferred_port: Optional[str] = None,
+        override_android_slot: Optional[str] = None,
     ) -> Tuple[str, ProbeInfo]:
         # 1. First check if the installer agent is ALREADY running on USB serial
         self.progress(10, "Checking for active Pipa Installer USB link...")
@@ -1555,6 +1662,8 @@ class DualBootOrchestrator:
                     info = cli.probe()
                     self.agent_port = p
                     self.probe_info = info
+                    a_slot, l_slot, src = self.resolve_slots(override_android_slot=override_android_slot, probe=info)
+                    self.log("INFO", f"Detected slots: Android=Slot {a_slot.upper()}, Linux=Slot {l_slot.upper()} (source={src})")
                     self.progress(100, "Connected and probed tablet.")
                     return p, info
             except Exception:
@@ -1562,6 +1671,8 @@ class DualBootOrchestrator:
 
         # 2. Otherwise ensure Platform Tools and boot pipa-installer-boot.img via fastboot boot
         self.tools.ensure_platform_tools()
+        # Capture Android slot from ADB before rebooting into Fastboot
+        self.resolve_slots(override_android_slot=override_android_slot)
         if not self.tools.fastboot_devices():
             if self.tools.adb_devices():
                 self.progress(25, "Rebooting Android tablet into Fastboot...")
@@ -1575,20 +1686,36 @@ class DualBootOrchestrator:
                 "pipa-installer-boot.img not found. Select a local folder containing it or use Auto-Download."
             )
 
-        self.progress(50, "Booting RAM-only pipa-installer-boot.img...")
-        self.tools.fastboot_boot_ram(installer_boot_img, allow_erase_dtbo_b=True)
+        a_slot, l_slot, src = self.resolve_slots(override_android_slot=override_android_slot)
+        self.progress(50, f"Booting RAM-only pipa-installer-boot.img (Slot {l_slot.upper()})...")
+        self.tools.fastboot_boot_ram(installer_boot_img, target_slot=l_slot, allow_erase_target_dtbo=True)
         self.progress(75, "Waiting for USB serial handshake...")
         port = self.tools.wait_for_agent(preferred_port=preferred_port, timeout=45)
         with PipaAgentClient(port, self.log) as cli:
             info = cli.probe()
         self.agent_port = port
         self.probe_info = info
+        a_slot, l_slot, src = self.resolve_slots(override_android_slot=override_android_slot, probe=info)
+        self.log("INFO", f"Detected slots: Android=Slot {a_slot.upper()}, Linux=Slot {l_slot.upper()} (source={src})")
         self.progress(100, f"Probed {info.disk_gib:.1f} GiB UFS ({len(info.partitions)} partitions).")
         return port, info
 
-    def run_mandatory_backup(self, out_dir: Optional[Path] = None) -> Path:
+    def run_mandatory_backup(
+        self,
+        out_dir: Optional[Path] = None,
+        override_android_slot: Optional[str] = None,
+    ) -> Path:
         if not self.agent_port:
             raise RuntimeError("Connect to installer agent first.")
+        android_slot, linux_slot, src = self.resolve_slots(override_android_slot=override_android_slot)
+        dtbo_target = f"dtbo_{android_slot}"
+        boot_target = f"boot_{android_slot}"
+        self.log(
+            "INFO",
+            f"Backing up Android Slot {android_slot.upper()} ({dtbo_target}, {boot_target}); "
+            f"Linux slot is {linux_slot.upper()} (source={src})",
+        )
+
         ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         bdir = out_dir or (self.work_dir / "pipa-backups" / ts)
         bdir.mkdir(parents=True, exist_ok=True)
@@ -1596,8 +1723,8 @@ class DualBootOrchestrator:
 
         targets = [
             ("gpt_sda", "gpt_sda.bin", 0, 10),
-            ("dtbo_a", "dtbo_a.img", 10, 30),
-            ("boot_a", "boot_a.img", 30, 100),
+            (dtbo_target, f"{dtbo_target}.img", 10, 30),
+            (boot_target, f"{boot_target}.img", 30, 100),
         ]
         with PipaAgentClient(self.agent_port, self.log) as cli:
             for target, fname, p_start, p_end in targets:
@@ -1617,21 +1744,30 @@ class DualBootOrchestrator:
         self.progress(100, f"All backups verified in {bdir}")
         return bdir
 
-    def restore_android_slot_a(self) -> None:
+    def restore_android(self, override_android_slot: Optional[str] = None) -> None:
         self.progress(10, "Checking Platform Tools & current tablet slot...")
         self.tools.ensure_platform_tools()
+        ov = override_android_slot if override_android_slot is not None else self.override_android_slot
+        ov_norm = (ov or "").strip().lower().lstrip("_")
+        if ov_norm and ov_norm != "auto" and ov_norm not in ("a", "b"):
+            raise ValueError(f"Invalid override_android_slot {ov!r}; expected 'a', 'b', or 'auto'.")
 
-        # If currently booted in Android on Slot A already, report cleanly without forced reboot
+        # If currently booted in Android, report cleanly if already on target Android slot
         if not self.tools.fastboot_devices() and not discover_serial_ports(include_generic_usb=False) and self.tools.adb_devices():
             assert self.tools.adb
             res = self.tools._run([self.tools.adb, "shell", "getprop", "ro.boot.slot_suffix"], timeout=8)
-            suffix = (res.stdout or "").strip().lower()
-            if suffix == "_a":
-                self.log("OK", "Tablet is already booted on Android (Slot A).")
-                self.progress(100, "Already on Android (Slot A).")
-                return
+            suffix = (res.stdout or "").strip().lower().lstrip("_")
+            if suffix in ("a", "b"):
+                target_slot = ov_norm if ov_norm in ("a", "b") else suffix
+                self.android_slot = target_slot
+                self.linux_slot = opposite_slot(target_slot)
+                self.slot_source = "manual" if ov_norm in ("a", "b") else "adb"
+                if suffix == target_slot:
+                    self.log("OK", f"Tablet is already booted on Android (Slot {target_slot.upper()}).")
+                    self.progress(100, f"Already on Android (Slot {target_slot.upper()}).")
+                    return
 
-        # If currently in installer agent, ask it to reboot to bootloader first
+        # If currently in installer agent, probe (if needed) before rebooting to bootloader
         ports_to_try = [self.agent_port] if self.agent_port else discover_serial_ports(include_generic_usb=False)
         for p in ports_to_try:
             if not p:
@@ -1639,11 +1775,17 @@ class DualBootOrchestrator:
             try:
                 self.progress(30, f"Rebooting installer agent ({p}) to Fastboot...")
                 with PipaAgentClient(p, self.log) as cli:
+                    if self.probe_info is None:
+                        try:
+                            self.probe_info = cli.probe()
+                        except Exception:
+                            pass
                     cli.reboot("bootloader")
                 self.agent_port = None
                 break
             except Exception:
                 pass
+
         if not self.tools.fastboot_devices() and self.tools.adb_devices():
             self.progress(30, "Rebooting tablet into Fastboot...")
             self.tools.reboot_adb_to_bootloader()
@@ -1651,33 +1793,56 @@ class DualBootOrchestrator:
         self.tools.wait_for_fastboot(timeout=45)
         self.progress(75, "Verifying Xiaomi Pad 6 (pipa)...")
         self.tools.verify_pipa_fastboot()
-        self.progress(88, "Setting active slot to 'a'...")
-        self.tools.fastboot_set_active("a")
-        self.progress(95, "Rebooting into Android (Slot A)...")
+
+        if ov_norm in ("a", "b"):
+            android_slot, src = ov_norm, "manual"
+        elif self.probe_info is not None:
+            android_slot, _, src = self.resolve_slots(override_android_slot=ov, probe=self.probe_info)
+        elif self.slot_source != "default":
+            android_slot, src = self.android_slot, self.slot_source
+        else:
+            android_slot, src = "a", "default"
+
+        self.progress(88, f"Setting active slot to '{android_slot}' (source={src})...")
+        self.tools.fastboot_set_active(android_slot)
+        self.progress(95, f"Rebooting into Android (Slot {android_slot.upper()})...")
         self.tools.fastboot_reboot()
-        self.log("OK", "Tablet switched to Slot A (Android / HyperOS) and rebooting!")
-        self.progress(100, "Switched to Android (Slot A) and rebooting.")
+        self.log("OK", f"Tablet switched to Slot {android_slot.upper()} (Android / HyperOS) and rebooting!")
+        self.progress(100, f"Switched to Android (Slot {android_slot.upper()}) and rebooting.")
+
+    def restore_android_slot_a(self) -> None:
+        """Backward-compatible alias for restore_android()."""
+        self.restore_android()
 
     def flash_and_provision(
         self,
         assets: LocalReleaseAssets,
         cfg: FirstBootConfig,
         dry_run: bool = False,
+        override_android_slot: Optional[str] = None,
     ) -> None:
         env_text = build_firstboot_env(cfg)
 
         if dry_run:
+            android_slot, linux_slot, slot_source = self.resolve_slots(override_android_slot=override_android_slot)
+            boot_target = f"boot_{linux_slot}"
+            dtbo_target = f"dtbo_{linux_slot}"
             self.log("INFO", "[DRY-RUN] Validated /etc/pipa-firstboot.env:")
             for line in env_text.splitlines():
                 safe = re.sub(r"(PASS\w*=).*", r"\1'***'", line)
                 self.log("INFO", f"  {safe}")
+            self.log(
+                "INFO",
+                f"[DRY-RUN] Slot layout: Android=Slot {android_slot.upper()} (untouched), "
+                f"Linux=Slot {linux_slot.upper()} (source={slot_source})",
+            )
             self.log("INFO", "[DRY-RUN] Would execute:")
             self.log("INFO", "  1. fastboot getvar product == pipa")
-            self.log("INFO", "  2. fastboot flash boot_b boot.img")
+            self.log("INFO", f"  2. fastboot flash {boot_target} boot.img")
             self.log("INFO", "  3. fastboot flash linux root.img")
-            self.log("INFO", "  4. fastboot erase dtbo_b")
-            self.log("INFO", "  5. fastboot boot pipa-installer-boot.img -> PROVISION /etc/pipa-firstboot.env")
-            self.log("INFO", "  6. fastboot set_active b && fastboot reboot")
+            self.log("INFO", f"  4. fastboot erase {dtbo_target}")
+            self.log("INFO", f"  5. fastboot boot pipa-installer-boot.img (Slot {linux_slot.upper()}) -> PROVISION /etc/pipa-firstboot.env")
+            self.log("INFO", f"  6. fastboot set_active {linux_slot} && fastboot reboot")
             self.progress(100, "Dry-run plan complete (zero writes made).")
             return
 
@@ -1686,44 +1851,63 @@ class DualBootOrchestrator:
         extract_dir = self.work_dir / "extracted"
         boot_img, root_img = extract_fedora_images(assets, extract_dir, self.log)
 
-        # Ensure tablet is in Fastboot
+        # Capture slot info before leaving installer agent or ADB
         if self.agent_port:
             try:
                 with PipaAgentClient(self.agent_port, self.log) as cli:
+                    if self.probe_info is None:
+                        try:
+                            self.probe_info = cli.probe()
+                        except Exception:
+                            pass
                     cli.reboot("bootloader")
                 self.agent_port = None
             except Exception:
                 pass
+        self.resolve_slots(override_android_slot=override_android_slot)
         if not self.tools.fastboot_devices() and self.tools.adb_devices():
             self.tools.reboot_adb_to_bootloader()
         self.progress(15, "Waiting for Fastboot...")
         self.tools.wait_for_fastboot(timeout=45)
         self.tools.verify_pipa_fastboot()
 
-        self.progress(25, "Flashing boot_b...")
-        self.tools.fastboot_flash("boot_b", boot_img)
+        android_slot, linux_slot, slot_source = self.resolve_slots(override_android_slot=override_android_slot)
+        boot_target = f"boot_{linux_slot}"
+        dtbo_target = f"dtbo_{linux_slot}"
+        self.log(
+            "INFO",
+            f"Target slot layout: Android=Slot {android_slot.upper()} (untouched), "
+            f"Linux=Slot {linux_slot.upper()} (source={slot_source})",
+        )
+
+        self.progress(25, f"Flashing {boot_target}...")
+        self.tools.fastboot_flash(boot_target, boot_img)
 
         self.progress(45, "Flashing linux (root.img — may take 2-4 min)...")
         self.tools.fastboot_flash("linux", root_img)
 
-        self.progress(72, "Erasing dtbo_b...")
-        self.tools.fastboot_erase("dtbo_b")
+        self.progress(72, f"Erasing {dtbo_target}...")
+        self.tools.fastboot_erase(dtbo_target)
 
         if assets.installer_boot_img and assets.installer_boot_img.is_file():
             self.progress(80, "Booting installer RAM image to write Fedora account & Wi-Fi...")
-            self.tools.fastboot_boot_ram(assets.installer_boot_img)
+            self.tools.fastboot_boot_ram(
+                assets.installer_boot_img,
+                target_slot=linux_slot,
+                allow_erase_target_dtbo=False,
+            )
             port = self.tools.wait_for_agent(timeout=45)
             with PipaAgentClient(port, self.log) as cli:
                 res = cli.provision(env_text)
                 self.log("OK", f"Provisioned /etc/pipa-firstboot.env ({res})")
                 cli.reboot("bootloader")
-            self.progress(92, "Returning to Fastboot to activate Slot B...")
+            self.progress(92, f"Returning to Fastboot to activate Slot {linux_slot.upper()}...")
             self.tools.wait_for_fastboot(timeout=45)
         else:
             self.log("WARN", "pipa-installer-boot.img absent; skipping first-boot pre-provisioning (default login: user / 147147).")
 
-        self.progress(96, "Activating Slot B & booting Fedora 45 GNOME...")
-        self.tools.fastboot_set_active("b")
+        self.progress(96, f"Activating Slot {linux_slot.upper()} & booting Fedora 45 GNOME...")
+        self.tools.fastboot_set_active(linux_slot)
         self.tools.fastboot_reboot()
         self.progress(100, "Done! Tablet is booting into Fedora 45 GNOME.")
         self.log("OK", "All done! Welcome to Fedora 45 GNOME on Xiaomi Pad 6.")
@@ -1877,7 +2061,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             ("Safety Backup", "SHA-256 GPT, boot & dtbo"),
             ("Storage Split", "Android & Fedora sizing"),
             ("Fedora Account", "User, hostname & Wi-Fi"),
-            ("Flash & Boot", "Provision & boot Slot B"),
+            ("Flash & Boot", "Provision & boot Linux slot"),
         ]
 
         def __init__(self) -> None:
@@ -2096,7 +2280,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             restore_wrap = tk.Frame(dev_box, bg=WARN_BG, highlightbackground="#784C0C", highlightthickness=1)
             restore_wrap.pack(fill="x")
             tk.Button(
-                restore_wrap, text="Restore Android (Slot A)", bg=WARN_BG, fg=WARN, activebackground="#4F3308",
+                restore_wrap, text="Restore Android", bg=WARN_BG, fg=WARN, activebackground="#4F3308",
                 activeforeground=WARN, relief="flat", bd=0, padx=10, pady=6,
                 font=FONT_SMALL, cursor="hand2",
                 command=self.on_restore_android
@@ -2553,7 +2737,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             c1 = self._make_card(
                 page,
                 "1. Boot Zero-TWRP Installer & Inspect UFS Partition Table (Read-Only)",
-                "Boots pipa-installer-boot.img strictly into RAM (zero flash writes), verifies product=pipa, and reads /dev/sda + boot_a + dtbo_a.",
+                "Boots pipa-installer-boot.img strictly into RAM (zero flash writes), verifies product=pipa, and reads /dev/sda + boot/dtbo slots.",
                 right_widget_fn=lambda hdr: ttk.Button(
                     hdr, text="Connect & Probe Tablet", style="Accent.TButton", command=self.on_probe_tablet
                 ).pack(side="right"),
@@ -2568,7 +2752,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             c2 = self._make_card(
                 page,
                 "2. Mandatory SHA-256 Verified PC Backup",
-                "Streams gpt_sda.bin, dtbo_a.img, and boot_a.img over USB serial into ./pipa-backups/<timestamp>/ and verifies exact SHA-256 checksums.",
+                "Streams gpt_sda.bin and your Android slot's dtbo + boot images over USB serial into ./pipa-backups/<timestamp>/ and verifies exact SHA-256 checksums.",
                 right_widget_fn=lambda hdr: ttk.Button(
                     hdr, text="Backup to PC Now", style="Accent.TButton", command=self.on_run_backup
                 ).pack(side="right"),
@@ -2597,9 +2781,11 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 ud = info.userdata_part
                 ud_txt = f"#{ud.number} ({ud.size_gib:.2f} GiB @ LBA {ud.start_512 // max(1, info.sector_bytes // 512)})" if ud else "NOT FOUND"
                 lx_txt = f"FOUND ({info.linux_dev})" if info.has_linux else "Not created yet (first-time dual-boot)"
+                a_slot, l_slot, s_src = self.orch.resolve_slots(probe=info)
                 summary = (
                     f"USB Serial : {port}  |  sgdisk -v: {info.sgdisk_verify}\n"
                     f"UFS Disk   : {info.disk} ({info.disk_gib:.2f} GiB, {info.sector_bytes}B sectors, {len(info.partitions)} partitions)\n"
+                    f"Slots      : Android=Slot {a_slot.upper()}  |  Linux=Slot {l_slot.upper()}  (source={s_src}; dtbo_a={info.dtbo_a_state}, dtbo_b={info.dtbo_b_state})\n"
                     f"userdata   : {ud_txt}\n"
                     f"linux      : {lx_txt}"
                 )
@@ -2624,7 +2810,8 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
 
                 self.enqueue_call(_ui)
 
-            self.run_bg("Backing up gpt_sda, dtbo_a, and boot_a...", _task)
+            a_slot, _, _ = self.orch.resolve_slots()
+            self.run_bg(f"Backing up gpt_sda, dtbo_{a_slot}, and boot_{a_slot}...", _task)
 
         # --- Step 3: Storage Split (Custom Canvas Slider + Metric Cards) ---
         def _build_step3_storage(self) -> tk.Frame:
@@ -2860,7 +3047,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     self._refresh_sidebar(),
                     messagebox.showinfo(
                         APP_TITLE,
-                        "Repartition complete!\n\nNext: Click 'Restore Android (Slot A)' once so Android formats the smaller userdata cleanly, then continue to Step 4 & 5."
+                        "Repartition complete!\n\nNext: Click 'Restore Android' once so Android formats the smaller userdata cleanly, then continue to Step 4 & 5."
                     ),
                 ))
 
@@ -2921,8 +3108,8 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
 
             card = self._make_card(
                 page,
-                "Pre-Flight Summary & Slot B Flash",
-                "Extracts boot.img + root.img, flashes Slot B (boot_b, linux, erases dtbo_b), writes /etc/pipa-firstboot.env, and boots Fedora 45 GNOME.",
+                "Pre-Flight Summary & Fedora Slot Flash",
+                "Extracts boot.img + root.img, flashes the opposite Linux slot (boot_<slot>, linux, erases dtbo_<slot>), writes /etc/pipa-firstboot.env, and boots Fedora 45 GNOME.",
             )
             self.flash_summary_lbl = tk.Label(
                 card, text="", bg=INPUT_BG, fg=TEXT_SEC, font=FONT_MONO, justify="left",
@@ -2944,7 +3131,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 ).pack(side="right"),
             )
             tk.Label(
-                apk_card, text="Note: Rebooting between OSes does not affect your apps — Slot A remains Android and Slot B boots Fedora.",
+                apk_card, text="Note: Rebooting between OSes does not affect your apps — your Android slot remains Android and the opposite slot boots Fedora.",
                 bg=CARD_BG, fg=MUTED, font=FONT_SMALL
             ).pack(anchor="w")
             return page
@@ -2952,12 +3139,13 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
         def _refresh_flash_summary(self) -> None:
             src = self.assets.fedora_archive or self.assets.root_img or "NOT SELECTED (choose in Step 1)"
             inst = self.assets.installer_boot_img.name if self.assets.installer_boot_img else "Not loaded (default login: user / 147147)"
+            android_slot, linux_slot, slot_source = self.orch.resolve_slots()
             txt = (
                 f"  Fedora Image : {src}\n"
                 f"  Installer    : {inst}\n"
                 f"  Account      : {self.user_var.get()}@{self.host_var.get()}  |  TZ: {self.tz_var.get()}  |  AutoLogin: {'Yes' if self.autologin_var.get() else 'No'}\n"
                 f"  Wi-Fi        : {self.wifi_ssid_var.get() or '(configure after boot)'}\n"
-                f"  Target Slot  : Slot B (boot_b + linux + erase dtbo_b) — Android Slot A stays untouched"
+                f"  Target Slot  : Slot {linux_slot.upper()} (boot_{linux_slot} + linux + erase dtbo_{linux_slot}) — Android Slot {android_slot.upper()} stays untouched ({slot_source})"
             )
             self.flash_summary_lbl.configure(text=txt)
 
@@ -2978,13 +3166,14 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                 messagebox.showerror(APP_TITLE, str(e))
                 return
 
+            android_slot, linux_slot, _ = self.orch.resolve_slots()
             if not dry_run:
                 if not (self.assets.fedora_archive or (self.assets.boot_img and self.assets.root_img)):
                     messagebox.showerror(APP_TITLE, "Select or download the Fedora 45 release in Step 1 first.")
                     return
                 if not messagebox.askyesno(
                     APP_TITLE,
-                    "Flash Fedora 45 GNOME to Slot B (boot_b + linux + erase dtbo_b) and reboot into Fedora?\n\nYour Android Slot A (boot_a + dtbo_a) will NOT be modified."
+                    f"Flash Fedora 45 GNOME to Slot {linux_slot.upper()} (boot_{linux_slot} + linux + erase dtbo_{linux_slot}) and reboot into Fedora?\n\nYour Android Slot {android_slot.upper()} (boot_{android_slot} + dtbo_{android_slot}) will NOT be modified."
                 ):
                     return
 
@@ -2994,7 +3183,7 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
                     self.step_done[4] = True
                     self.enqueue_call(self._refresh_sidebar)
 
-            self.run_bg("Running dry-run preview..." if dry_run else "Flashing Fedora 45 GNOME to Slot B...", _task)
+            self.run_bg("Running dry-run preview..." if dry_run else f"Flashing Fedora 45 GNOME to Slot {linux_slot.upper()}...", _task)
 
         def on_install_apk(self) -> None:
             if not self.assets.dualboot_apk or not self.assets.dualboot_apk.is_file():
@@ -3014,11 +3203,11 @@ def launch_gui(initial_local_path: Optional[Path] = None, initial_installer_boot
             self.run_bg("Installing PipaDualBootSwitcher.apk...", _task)
 
         def on_restore_android(self) -> None:
-            if not messagebox.askyesno(APP_TITLE, "Switch active slot back to Slot A (Android / HyperOS) and reboot?"):
+            if not messagebox.askyesno(APP_TITLE, "Switch active slot back to Android (HyperOS) and reboot?"):
                 return
             self.run_bg(
-                "Checking / switching back to Android Slot A...",
-                self.orch.restore_android_slot_a,
+                "Checking / switching back to Android...",
+                self.orch.restore_android,
                 on_done=lambda: self.refresh_device_status(manual=True),
             )
 
@@ -3214,6 +3403,8 @@ def run_cli(args: argparse.Namespace) -> int:
         log=console_log,
         progress=lambda pct, msg: print(f"  [{pct:5.1f}%] {msg}", flush=True),
     )
+    if getattr(args, "android_slot", "auto") != "auto":
+        orch.override_android_slot = args.android_slot
 
     local_path = Path(args.local_path) if args.local_path else None
     assets = discover_local_assets(local_path, script_dir=script_dir)
@@ -3221,17 +3412,21 @@ def run_cli(args: argparse.Namespace) -> int:
         assets.installer_boot_img = Path(args.installer_boot)
 
     if args.restore_android:
-        orch.restore_android_slot_a()
+        orch.restore_android()
         return 0
 
     if args.probe_only or args.backup_only:
         port, info = orch.connect_or_boot_agent(assets.installer_boot_img, preferred_port=args.port)
+        a_slot, l_slot, s_src = orch.resolve_slots(probe=info)
         print("\n=== PIPA TABLET PROBE REPORT ===")
         print(f"Port         : {port}")
         print(f"Disk         : {info.disk} ({info.disk_gib:.2f} GiB, {info.sector_bytes}B sectors)")
         print(f"GPT Verify   : {info.sgdisk_verify}")
         print(f"boot_a       : {info.boot_a_dev}")
-        print(f"dtbo_a       : {info.dtbo_a_dev}")
+        print(f"dtbo_a       : {info.dtbo_a_dev} (state={info.dtbo_a_state})")
+        print(f"boot_b       : {info.boot_b_dev}")
+        print(f"dtbo_b       : {info.dtbo_b_dev} (state={info.dtbo_b_state})")
+        print(f"Slots        : Android=Slot {a_slot.upper()}, Linux=Slot {l_slot.upper()} (source={s_src})")
         print(f"userdata     : {info.userdata_dev}")
         print(f"linux        : {info.linux_dev or '(not created yet)'}")
         print(f"Partitions   : {len(info.partitions)} total on /dev/sda")
@@ -3324,10 +3519,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--installer-boot", help="Path to pipa-installer-boot.img")
     p.add_argument("--port", help="Explicit USB serial port (e.g. COM5 or /dev/ttyACM0)")
     p.add_argument("--probe-only", action="store_true", help="Read-only hardware probe (zero flash/disk writes)")
-    p.add_argument("--backup-only", action="store_true", help="Read-only SHA-256 verified backup of gpt_sda, dtbo_a, boot_a")
+    p.add_argument("--backup-only", action="store_true", help="Read-only SHA-256 verified backup of gpt_sda and Android slot dtbo/boot")
     p.add_argument("--backup-dir", help="Destination folder for --backup-only")
     p.add_argument("--dry-run", action="store_true", help="Preview plan without writing to tablet")
-    p.add_argument("--restore-android", action="store_true", help="Switch active slot to A (Android) and reboot")
+    p.add_argument("--restore-android", action="store_true", help="Switch active slot back to Android and reboot")
+    p.add_argument("--android-slot", choices=["auto", "a", "b"], default="auto", help="Android slot override ('a', 'b', or 'auto')")
     p.add_argument("--skip-repartition", action="store_true", help="Skip repartitioning (for updating existing Fedora)")
     p.add_argument("--fedora-gb", type=int, default=64, help="Fedora partition size in GiB (default: 64)")
     p.add_argument("--no-esp", action="store_true", help="Do not create optional 128 MiB FAT32 ESP partition")

@@ -11,6 +11,8 @@
     <string name="slot_suffix">Slot Suffix</string>
     <string name="slot_a">Slot A (Android)</string>
     <string name="slot_b">Slot B (Fedora Linux)</string>
+    <string name="slot_a_linux">Slot A (Fedora Linux)</string>
+    <string name="slot_b_android">Slot B (Android)</string>
     <string name="slot_a_os">Android</string>
     <string name="slot_b_os">Fedora Linux</string>
     <string name="dualboot_status">Dual-Boot Storage</string>
@@ -26,7 +28,7 @@
     <string name="switch_reboot_fedora">Switch &amp; Reboot to Fedora</string>
     <string name="switch_reboot_android">Switch &amp; Reboot to Android</string>
     <string name="tile_boot_fedora">Boot Fedora</string>
-    <string name="linux_partition_missing_msg">Linux partition not found (/dev/block/by-name/linux). Repartition first before switching to Slot B.</string>
+    <string name="linux_partition_missing_msg">Linux partition not found (/dev/block/by-name/linux). Repartition first before switching to the inactive Linux slot.</string>
     <string name="target_slot_unbootable">Target slot is marked unbootable. Flash boot image first.</string>
     <string name="unbootable">Unbootable</string>
     <string name="successful">Successful</string>
@@ -44,7 +46,7 @@
     <string name="open_fedora_setup">Fedora Size, ID/Pass &amp; Flasher</string>
     <string name="size_calculator_title">Partition Size Calculator</string>
     <string name="account_setup_title">Fedora ID, Password &amp; Wi-Fi</string>
-    <string name="inapp_flasher_title">In-App Slot B Flasher</string>
+    <string name="inapp_flasher_title">In-App Inactive Slot (Linux) Flasher</string>
     <string name="apply_account_only">Write Account Config to Linux Partition</string>
-    <string name="flash_fedora_slot_b">Flash Fedora Zip to Slot B &amp; Linux</string>
+    <string name="flash_fedora_slot_b">Flash Fedora Zip to Inactive Slot (Linux)</string>
 </resources>
