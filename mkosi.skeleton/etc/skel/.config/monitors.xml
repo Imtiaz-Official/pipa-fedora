@@ -7,7 +7,7 @@
       <scale>1.7475727796554565</scale>
       <primary>yes</primary>
       <transform>
-        <rotation>right</rotation>
+        <rotation>normal</rotation>
         <flipped>no</flipped>
       </transform>
       <monitor>
@@ -18,8 +18,8 @@
           <serial>unknown</serial>
         </monitorspec>
         <mode>
-          <width>1800</width>
-          <height>2880</height>
+          <width>2880</width>
+          <height>1800</height>
           <rate>120.000</rate>
         </mode>
       </monitor>
