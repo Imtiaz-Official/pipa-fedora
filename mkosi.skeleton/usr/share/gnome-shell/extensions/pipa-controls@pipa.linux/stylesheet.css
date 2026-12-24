@@ -1,0 +1,56 @@
+/* Pipa Controls Quick Settings styling */
+
+.pipa-section-item {
+    padding-top: 4px;
+    padding-bottom: 6px;
+}
+
+.pipa-section-box {
+    spacing: 6px;
+}
+
+.pipa-section-title {
+    font-size: 0.85em;
+    font-weight: 700;
+    opacity: 0.72;
+}
+
+.pipa-pill-row {
+    spacing: 6px;
+}
+
+.pipa-pill-btn {
+    border-radius: 99px;
+    padding: 6px 10px;
+    font-size: 0.9em;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.08);
+    transition-duration: 120ms;
+}
+
+.pipa-pill-btn:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+}
+
+.pipa-pill-btn:checked {
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+}
+
+.pipa-pill-btn:insensitive {
+    opacity: 0.45;
+}
+
+.pipa-pill-btn-box {
+    spacing: 5px;
+}
+
+.pipa-telemetry-item {
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+
+.pipa-telemetry-label {
+    font-size: 0.9em;
+    opacity: 0.86;
+}

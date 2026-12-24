@@ -110,6 +110,11 @@ if [[ -n "${PIPA_WIFI_SSID:-}" ]] && command -v nmcli >/dev/null 2>&1; then
     chmod 600 "$CONN_FILE"
 fi
 
+# Configure RPM-first GNOME Software defaults and Flathub (replacing Fedora OCI)
+if [[ -f /usr/local/bin/pipa-setup-software-stack ]]; then
+    bash /usr/local/bin/pipa-setup-software-stack || true
+fi
+
 # Ensure root filesystem fills the target partition
 ROOT_DEV="$(findmnt -no SOURCE / || true)"
 if [[ -n "$ROOT_DEV" ]] && [[ -b "$ROOT_DEV" ]]; then

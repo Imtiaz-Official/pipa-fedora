@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+# Compile local dconf database if missing or stale
+if command -v dconf >/dev/null 2>&1 && [[ -d /etc/dconf/db/local.d ]]; then
+    if [[ ! -f /etc/dconf/db/local ]] || [[ /etc/dconf/db/local.d/00-pipa-software -nt /etc/dconf/db/local ]]; then
+        dconf update || true
+    fi
+fi
+
+# Configure Flatpak remotes: remove/disable multi-GB Fedora OCI remotes and enable Flathub
+if command -v flatpak >/dev/null 2>&1; then
+    for remote in fedora fedora-testing; do
+        if flatpak remotes --system --columns=name 2>/dev/null | grep -qx "$remote"; then
+            if flatpak list --system --app --columns=origin 2>/dev/null | grep -qx "$remote"; then
+                flatpak remote-modify --system --disable "$remote" || true
+            else
+                flatpak remote-delete --system --force "$remote" || true
+            fi
+        fi
+    done
+
+    if [[ -f /etc/pipa/flathub.flatpakrepo ]]; then
+        flatpak remote-add --system --if-not-exists flathub /etc/pipa/flathub.flatpakrepo || true
+    else
+        flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
+    fi
+
+    mkdir -p /var/lib/flatpak
+    touch /var/lib/flatpak/.fedora-initialized /var/lib/flatpak/.pipa-flathub-initialized
+fi

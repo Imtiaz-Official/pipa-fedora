@@ -1,0 +1,12 @@
+[Unit]
+Description=Configure Pipa Flatpak (Flathub) and GNOME Software RPM-first defaults
+ConditionPathExists=!/var/lib/flatpak/.pipa-flathub-initialized
+Before=flatpak-system-helper.service display-manager.service gdm.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash /usr/local/bin/pipa-setup-software-stack
+
+[Install]
+WantedBy=multi-user.target

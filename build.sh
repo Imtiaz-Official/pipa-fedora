@@ -206,6 +206,7 @@ make_image() {
         arch-chroot $image_mnt systemctl enable gdm.service
         arch-chroot $image_mnt systemctl enable iio-sensor-proxy.service || true
         arch-chroot $image_mnt systemctl enable hexagonrpcd-sdsp.service || true
+        arch-chroot $image_mnt systemctl --global enable pipa-refresh.service || true
     fi
 
     echo "### Disabling systemd-firstboot"
@@ -235,6 +236,12 @@ make_image() {
     if [[ -f "$image_mnt/usr/local/bin/pipa-charge-ctl" ]]; then
         chmod +x "$image_mnt/usr/local/bin/pipa-charge-ctl"
     fi
+    if [[ -f "$image_mnt/usr/local/bin/pipa-refresh-ctl" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-refresh-ctl"
+    fi
+    if [[ -f "$image_mnt/usr/local/bin/pipa-setup-software-stack" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-setup-software-stack"
+    fi
 
     # Seed writable sensor registry directory for hexagonrpcd/SLPI accelerometer & ALS discovery
     if [[ -d "$image_mnt/usr/share/qcom/sm8250/Xiaomi/pipa/sensors" ]]; then
@@ -251,6 +258,9 @@ make_image() {
             arch-chroot "$image_mnt" glib-compile-schemas "${ext_schema_dir#$image_mnt}" || true
         fi
     done
+
+    # Compile local dconf overrides (RPM-first GNOME Software + enabled Pipa extensions)
+    arch-chroot "$image_mnt" dconf update || true
     
     # echo "### SElinux labeling filesystem"
     # arch-chroot $image_mnt setfiles -F -p -c /etc/selinux/targeted/policy/policy.* -e /proc -e /sys -e /dev /etc/selinux/targeted/contexts/files/file_contexts /
