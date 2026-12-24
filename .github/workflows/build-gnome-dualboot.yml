@@ -203,7 +203,7 @@ jobs:
         run: |
           cd installer/desktop
           npm install
-          npx tauri build
+          npx tauri build --features custom-protocol
 
       - name: Collect desktop installer binaries
         shell: bash
