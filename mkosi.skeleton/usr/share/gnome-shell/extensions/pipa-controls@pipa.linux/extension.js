@@ -206,7 +206,7 @@ function createPillButton(labelText, iconName, onClick) {
         });
         box.add_child(new St.Icon({
             icon_name: iconName,
-            icon_size: 14,
+            icon_size: 13,
         }));
         const lbl = new St.Label({
             text: labelText,
@@ -316,6 +316,7 @@ class PipaControlsToggle extends QuickMenuToggle {
             style_class: 'pipa-menu-scroll',
             x_expand: true,
         });
+        this._scrollView = scrollView;
 
         const menuBox = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
@@ -344,7 +345,7 @@ class PipaControlsToggle extends QuickMenuToggle {
         this._profileButtons = profileSection.buttons;
         menuBox.add_child(profileSection.container);
 
-        // 3. Charge & Input compact 2x2 toggles
+        // 3. Charge & Input single compact 4-pill row so full menu fits in landscape without scrolling
         const toggleBox = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
@@ -356,40 +357,49 @@ class PipaControlsToggle extends QuickMenuToggle {
             x_align: Clutter.ActorAlign.START,
         }));
 
-        const chargeRow = new St.BoxLayout({
+        const quickRow = new St.BoxLayout({
             x_expand: true,
             style_class: 'pipa-pill-row',
         });
-        this._limitBtn = createPillButton('80% Limit', 'battery-level-80-symbolic', () => {
+        this._limitBtn = createPillButton('80%', 'battery-level-80-symbolic', () => {
             if (!this._syncingUi && !this._chargeBusy)
                 this._onLimitToggled(!this._limitBtn.checked);
         });
-        this._bypassBtn = createPillButton(_('USB Bypass'), 'ac-adapter-symbolic', () => {
+        this._bypassBtn = createPillButton(_('Bypass'), 'ac-adapter-symbolic', () => {
             if (!this._syncingUi && !this._chargeBusy)
                 this._onBypassToggled(!this._bypassBtn.checked);
         });
-        chargeRow.add_child(this._limitBtn);
-        chargeRow.add_child(this._bypassBtn);
-        toggleBox.add_child(chargeRow);
-
-        const inputRow = new St.BoxLayout({
-            x_expand: true,
-            style_class: 'pipa-pill-row',
-        });
-        this._oskBtn = createPillButton(_('Keyboard'), 'input-keyboard-symbolic', () => {
+        this._oskBtn = createPillButton(_('OSK'), 'input-keyboard-symbolic', () => {
             if (!this._syncingUi)
                 this._a11ySettings.set_boolean(A11Y_OSK_KEY, !this._oskBtn.checked);
         });
-        this._touchpadBtn = createPillButton(_('Touchpad'), 'input-touchpad-symbolic', () => {
+        this._touchpadBtn = createPillButton(_('Pad'), 'input-touchpad-symbolic', () => {
             if (!this._syncingUi)
                 this._touchpadSettings.set_string(TOUCHPAD_EVENTS_KEY, this._touchpadBtn.checked ? 'disabled' : 'enabled');
         });
-        inputRow.add_child(this._oskBtn);
-        inputRow.add_child(this._touchpadBtn);
-        toggleBox.add_child(inputRow);
+        quickRow.add_child(this._limitBtn);
+        quickRow.add_child(this._bypassBtn);
+        quickRow.add_child(this._oskBtn);
+        quickRow.add_child(this._touchpadBtn);
+        toggleBox.add_child(quickRow);
 
         this._syncInputSwitches();
         menuBox.add_child(toggleBox);
+        this._updateScrollMaxHeight();
+    }
+
+    _updateScrollMaxHeight() {
+        if (!this._scrollView)
+            return;
+        try {
+            const monitor = Main.layoutManager.primaryMonitor;
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor || 1;
+            const logicalH = (monitor?.height ?? 800) / scale;
+            const maxH = Math.max(120, Math.round(logicalH * 0.24));
+            this._scrollView.style = `max-height: ${maxH}px;`;
+        } catch {
+            this._scrollView.style = 'max-height: 190px;';
+        }
     }
 
     _connectSignals() {
@@ -397,6 +407,7 @@ class PipaControlsToggle extends QuickMenuToggle {
 
         this._menuOpenId = this.menu.connect('open-state-changed', (_menu, isOpen) => {
             if (isOpen) {
+                this._updateScrollMaxHeight();
                 this._syncRefreshModeFromCtl();
                 this._refreshTelemetry();
                 this._refreshDisplayState();
@@ -510,7 +521,7 @@ class PipaControlsToggle extends QuickMenuToggle {
     _syncChargeLabels() {
         const limitPct = this._settings.get_int('charge-limit-pct');
         if (this._limitBtn?._labelActor)
-            this._limitBtn._labelActor.text = `${limitPct}% ${this._('Limit')}`;
+            this._limitBtn._labelActor.text = `${limitPct}%`;
     }
 
     _resetPollTimer() {
