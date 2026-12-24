@@ -187,6 +187,7 @@ make_image() {
     arch-chroot $image_mnt systemctl enable tuned-ppd.service
     arch-chroot $image_mnt systemctl enable serial-getty@ttyGS0.service || true
     arch-chroot $image_mnt systemctl enable pipa-firstboot.service || true
+    arch-chroot $image_mnt systemctl enable pipa-charge.service || true
     echo "### Setting default systemd target"
     if [ -f mkosi.conf ]; then
         sed -i "s/^Release=.*/Release=${fedora_ver}/" mkosi.conf
@@ -230,6 +231,9 @@ make_image() {
     fi
     if [[ -f "$image_mnt/usr/local/bin/pipa-firstboot" ]]; then
         chmod +x "$image_mnt/usr/local/bin/pipa-firstboot"
+    fi
+    if [[ -f "$image_mnt/usr/local/bin/pipa-charge-ctl" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-charge-ctl"
     fi
 
     # Seed writable sensor registry directory for hexagonrpcd/SLPI accelerometer & ALS discovery
