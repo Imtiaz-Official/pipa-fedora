@@ -207,12 +207,30 @@ fn compute_snapshot_sync(st: &AppState) -> Result<DeviceSnapshot, String> {
     snap.android_slot = android_slot;
     snap.linux_slot = linux_slot;
     snap.slot_source = slot_source;
+    if snap.dualboot_status != "booted_linux" {
+        if let Some(ref p) = probe {
+            if p.has_linux {
+                snap.dualboot_status = "installed".into();
+                snap.esp_present = Some(!p.esp_dev.is_empty());
+                if snap.linux_size_gib.is_none() {
+                    snap.linux_size_gib = p
+                        .partitions
+                        .iter()
+                        .find(|pt| pt.name == "linux")
+                        .map(|pt| pt.size_gib);
+                }
+            } else if snap.dualboot_status == "unknown" {
+                snap.dualboot_status = "not_installed".into();
+                snap.esp_present = Some(!p.esp_dev.is_empty());
+            }
+        }
+    }
     Ok(snap)
 }
 
 fn snapshot_signature(s: &DeviceSnapshot) -> String {
     format!(
-        "{}|{}|{}|{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}",
+        "{}|{}|{}|{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}",
         s.mode,
         s.adb_serial,
         s.adb_state,
@@ -225,6 +243,8 @@ fn snapshot_signature(s: &DeviceSnapshot) -> String {
         s.android_slot,
         s.linux_slot,
         s.slot_source,
+        s.dualboot_status,
+        s.linux_size_gib,
         s.adb_path,
         s.fastboot_path,
         s.headline,

@@ -380,8 +380,34 @@ export function Pad6DeviceCard({ snapshot }: Props) {
                   <span className={slotBMeta.textClass}>{slotBMeta.roleLabel}</span>
                 </span>
               </div>
-              <span className="text-[10.5px] font-mono text-[#6B7280]">
-                slot: {snapshot.slotSource || "default"}
+              <span className="text-[10.5px] font-mono text-[#6B7280] flex items-center gap-2">
+                {(() => {
+                  const st = snapshot.dualbootStatus || "unknown";
+                  if (st === "booted_linux") {
+                    return (
+                      <span className="px-1.5 py-0.5 rounded bg-[#2F81F7]/15 text-[#93C5FD] border border-[#2F81F7]/30">
+                        Dual-Boot · Active (Fedora)
+                      </span>
+                    );
+                  }
+                  if (st === "installed") {
+                    return (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        Dual-Boot · Installed
+                        {snapshot.linuxSizeGib ? ` (${snapshot.linuxSizeGib.toFixed(0)} GiB)` : ""}
+                      </span>
+                    );
+                  }
+                  if (st === "not_installed") {
+                    return (
+                      <span className="px-1.5 py-0.5 rounded bg-[#191D26] text-[#9CA3AF] border border-[#282E3B]">
+                        Single OS · Stock Android
+                      </span>
+                    );
+                  }
+                  return null;
+                })()}
+                <span>slot: {snapshot.slotSource || "default"}</span>
               </span>
             </div>
           </div>

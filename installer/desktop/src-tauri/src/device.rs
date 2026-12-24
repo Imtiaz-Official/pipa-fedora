@@ -28,6 +28,23 @@ fn parse_fastboot_bool(val: &str) -> Option<bool> {
     }
 }
 
+fn parse_fastboot_hex_bytes(val: &str) -> Option<u64> {
+    let s = val.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parsed = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex.trim(), 16).ok()?
+    } else {
+        s.parse::<u64>().ok()?
+    };
+    if parsed > 0 {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
 fn run_hidden_timeout(bin: &str, args: &[&str], timeout: Duration) -> Result<Output, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args)
@@ -144,9 +161,28 @@ pub struct ToolRunner {
     pub fastboot: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct FastbootCachedInfo {
+    pub prod: String,
+    pub slot: String,
+    pub unlocked: Option<bool>,
+    pub dualboot_status: String,
+    pub linux_size_gib: Option<f64>,
+    pub esp_present: Option<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdbCachedInfo {
+    pub battery: Option<u8>,
+    pub slot: Option<String>,
+    pub dualboot_status: String,
+    pub esp_present: Option<bool>,
+    pub ts: Instant,
+}
+
 pub struct DevicePollCache {
-    pub fb_cache: HashMap<String, (String, String, Option<bool>)>,
-    pub adb_cache: HashMap<String, (Option<u8>, Option<String>, Instant)>,
+    pub fb_cache: HashMap<String, FastbootCachedInfo>,
+    pub adb_cache: HashMap<String, AdbCachedInfo>,
     pub serial_cache: Option<(String, bool, Instant)>,
     pub driver_warn: Option<(String, Instant)>,
 }
@@ -355,21 +391,30 @@ impl ToolRunner {
             .collect()
     }
 
-    /// Reads both `ro.boot.slot_suffix` and battery level in a single `adb shell` call.
-    pub fn adb_slot_and_battery(&self) -> (Option<String>, Option<u8>) {
+    /// Reads `ro.boot.slot_suffix`, dual-boot partition markers (when readable), and battery level in a single `adb shell` call.
+    pub fn adb_probe_meta(&self) -> (Option<String>, Option<u8>, String, Option<bool>) {
         let Some(adb) = self.adb.as_ref() else {
-            return (None, None);
+            return (None, None, "unknown".into(), None);
         };
-        let Ok(out) = run_hidden_timeout(
-            adb,
-            &["shell", "echo PIPA_SLOT=$(getprop ro.boot.slot_suffix); dumpsys battery"],
-            Duration::from_secs(4),
-        ) else {
-            return (None, None);
+        let cmd = concat!(
+            "echo PIPA_SLOT=$(getprop ro.boot.slot_suffix); ",
+            "if [ -e /dev/block/by-name/linux ] || grep -qs '^PARTNAME=linux$' /sys/class/block/sda*/uevent 2>/dev/null; then ",
+            "  echo PIPA_LINUX=1; ",
+            "elif [ -r /dev/block/by-name ] || ls /sys/class/block/sda*/uevent >/dev/null 2>&1; then ",
+            "  echo PIPA_LINUX=0; ",
+            "else echo PIPA_LINUX=unknown; fi; ",
+            "if [ -e /dev/block/by-name/esp ] || grep -qs '^PARTNAME=esp$' /sys/class/block/sda*/uevent 2>/dev/null; then ",
+            "  echo PIPA_ESP=1; else echo PIPA_ESP=0; fi; ",
+            "dumpsys battery"
+        );
+        let Ok(out) = run_hidden_timeout(adb, &["shell", cmd], Duration::from_secs(4)) else {
+            return (None, None, "unknown".into(), None);
         };
         let txt = String::from_utf8_lossy(&out.stdout);
         let mut slot = None;
         let mut battery = None;
+        let mut db_status = "unknown".to_string();
+        let mut esp_present = None;
         for line in txt.lines() {
             let t = line.trim();
             if let Some(rest) = t.strip_prefix("PIPA_SLOT=") {
@@ -377,13 +422,30 @@ impl ToolRunner {
                 if norm == "a" || norm == "b" {
                     slot = Some(norm);
                 }
+            } else if let Some(rest) = t.strip_prefix("PIPA_LINUX=") {
+                match rest.trim() {
+                    "1" => db_status = "installed".into(),
+                    "0" => db_status = "not_installed".into(),
+                    _ => db_status = "unknown".into(),
+                }
+            } else if let Some(rest) = t.strip_prefix("PIPA_ESP=") {
+                if rest.trim() == "1" {
+                    esp_present = Some(true);
+                } else if db_status == "not_installed" {
+                    esp_present = Some(false);
+                }
             } else if let Some(rest) = t.strip_prefix("level:") {
                 if let Ok(v) = rest.trim().parse::<u8>() {
                     battery = Some(v);
                 }
             }
         }
-        (slot, battery)
+        (slot, battery, db_status, esp_present)
+    }
+
+    pub fn adb_slot_and_battery(&self) -> (Option<String>, Option<u8>) {
+        let (s, b, _, _) = self.adb_probe_meta();
+        (s, b)
     }
 
     pub fn adb_battery_pct(&self) -> Option<u8> {
@@ -485,18 +547,10 @@ impl ToolRunner {
         Ok(())
     }
 
-    pub fn detect_snapshot(
-        &mut self,
-        fb_cache: &mut HashMap<String, (String, String, Option<bool>)>,
-    ) -> DeviceSnapshot {
+    pub fn detect_snapshot(&mut self) -> DeviceSnapshot {
         self.refresh_tools();
-        let mut cache = DevicePollCache {
-            fb_cache: std::mem::take(fb_cache),
-            ..Default::default()
-        };
-        let snap = self.detect_snapshot_fast(&mut cache);
-        *fb_cache = cache.fb_cache;
-        snap
+        let mut cache = DevicePollCache::default();
+        self.detect_snapshot_fast(&mut cache)
     }
 
     pub fn detect_snapshot_fast(&mut self, cache: &mut DevicePollCache) -> DeviceSnapshot {
@@ -510,6 +564,7 @@ impl ToolRunner {
             android_slot: def_android,
             linux_slot: def_linux,
             slot_source: def_source,
+            dualboot_status: "unknown".into(),
             adb_path: self.adb.clone(),
             fastboot_path: self.fastboot.clone(),
             headline: "No tablet detected".into(),
@@ -552,20 +607,47 @@ impl ToolRunner {
 
         if let Some(ser) = fb.first() {
             snap.fastboot_serial = ser.clone();
-            let (prod, slot, unlocked) = if let Some(cached) = cache.fb_cache.get(ser) {
+            let cached_fb = if let Some(cached) = cache.fb_cache.get(ser) {
                 cached.clone()
             } else {
                 let p = self.fastboot_getvar("product");
                 let s = self.fastboot_getvar("current-slot");
                 let u = parse_fastboot_bool(&self.fastboot_getvar("unlocked"));
-                if !p.is_empty() {
-                    cache.fb_cache.insert(ser.clone(), (p.clone(), s.clone(), u));
+                let lx_bytes = parse_fastboot_hex_bytes(&self.fastboot_getvar("partition-size:linux"));
+                let esp_bytes = parse_fastboot_hex_bytes(&self.fastboot_getvar("partition-size:esp"));
+                let (db_status, lx_gib, esp_pres) = if let Some(b) = lx_bytes {
+                    (
+                        "installed".to_string(),
+                        Some(b as f64 / 1_073_741_824.0),
+                        Some(esp_bytes.is_some()),
+                    )
+                } else if !p.is_empty() {
+                    ("not_installed".to_string(), None, Some(false))
+                } else {
+                    ("unknown".to_string(), None, None)
+                };
+                let entry = FastbootCachedInfo {
+                    prod: p,
+                    slot: s,
+                    unlocked: u,
+                    dualboot_status: db_status,
+                    linux_size_gib: lx_gib,
+                    esp_present: esp_pres,
+                };
+                if !entry.prod.is_empty() {
+                    cache.fb_cache.insert(ser.clone(), entry.clone());
                 }
-                (p, s, u)
+                entry
             };
+            let prod = cached_fb.prod;
+            let slot = cached_fb.slot;
+            let unlocked = cached_fb.unlocked;
             snap.fastboot_product = prod.clone();
             snap.fastboot_slot = slot.clone();
             snap.fastboot_unlocked = unlocked;
+            snap.dualboot_status = cached_fb.dualboot_status;
+            snap.linux_size_gib = cached_fb.linux_size_gib;
+            snap.esp_present = cached_fb.esp_present;
             if !prod.is_empty() && !is_pipa_identifier(&prod) {
                 snap.mode = "wrong_device".into();
                 snap.headline = format!("Wrong Device ({})", prod);
@@ -589,13 +671,21 @@ impl ToolRunner {
                     format!(" · Slot {}", slot.to_ascii_uppercase())
                 };
                 snap.headline = format!("Fastboot · Xiaomi Pad 6{}", slot_txt);
+                let db_txt = match (snap.dualboot_status.as_str(), snap.linux_size_gib) {
+                    ("installed", Some(g)) => format!(" · Dual-Boot {:.1} GiB", g),
+                    ("installed", None) => " · Dual-Boot Detected".to_string(),
+                    _ => String::new(),
+                };
                 snap.detail = format!(
-                    "Serial {} · product={}",
+                    "Serial {} · product={}{}",
                     ser,
-                    if prod.is_empty() { "pipa" } else { &prod }
+                    if prod.is_empty() { "pipa" } else { &prod },
+                    db_txt
                 );
                 snap.hint = if unlocked == Some(false) {
                     "WARNING: Bootloader is LOCKED (unlocked=no). Unlock Xiaomi Pad 6 bootloader via Mi Unlock before flashing or booting.".into()
+                } else if snap.dualboot_status == "installed" {
+                    "Existing Dual-Boot linux partition detected! Step 2 Probe will verify slots & Step 3 will auto-skip repartitioning.".into()
                 } else {
                     "Ready! You can probe/backup or flash directly from Fastboot.".into()
                 };
@@ -624,8 +714,10 @@ impl ToolRunner {
                 snap.hint = "RAM-only installer running on Pad 6 — ready for probe, backup, repartition, or provision.".into();
             } else {
                 snap.mode = "fedora_os".into();
-                snap.headline = format!("Fedora Linux (USB Serial · {})", snap.serial_port);
-                snap.detail = "Booted Fedora USB Gadget (VID_0525)".into();
+                snap.dualboot_status = "booted_linux".into();
+                snap.esp_present = Some(true);
+                snap.headline = format!("Fedora Linux Dual-Boot ({})", snap.serial_port);
+                snap.detail = "Booted Fedora USB Gadget (VID_0525) · Dual-Boot Active".into();
                 snap.hint = "Use 'Switch to Android' inside Fedora, or hold Vol Down + Power for Fastboot.".into();
             }
             return snap;
@@ -651,17 +743,26 @@ impl ToolRunner {
                     snap.hint = "Disconnect other Android devices so only Xiaomi Pad 6 is connected.".into();
                 } else {
                     snap.mode = "adb".into();
-                    let (bat, adb_slot_opt) = match cache.adb_cache.get(&ser) {
-                        Some((b, s, ts)) if ts.elapsed() < Duration::from_secs(15) => (*b, s.clone()),
+                    let adb_cached = match cache.adb_cache.get(&ser) {
+                        Some(entry) if entry.ts.elapsed() < Duration::from_secs(15) => entry.clone(),
                         _ => {
-                            let (s, b) = self.adb_slot_and_battery();
-                            cache.adb_cache.insert(ser.clone(), (b, s.clone(), Instant::now()));
-                            (b, s)
+                            let (s, b, db, esp) = self.adb_probe_meta();
+                            let entry = AdbCachedInfo {
+                                battery: b,
+                                slot: s,
+                                dualboot_status: db,
+                                esp_present: esp,
+                                ts: Instant::now(),
+                            };
+                            cache.adb_cache.insert(ser.clone(), entry.clone());
+                            entry
                         }
                     };
-                    snap.battery_pct = bat;
+                    snap.battery_pct = adb_cached.battery;
+                    snap.dualboot_status = adb_cached.dualboot_status;
+                    snap.esp_present = adb_cached.esp_present;
                     let (android_slot, linux_slot, slot_source) =
-                        resolve_slots_from_signals(adb_slot_opt.as_deref(), None, None, None);
+                        resolve_slots_from_signals(adb_cached.slot.as_deref(), None, None, None);
                     snap.android_slot = android_slot;
                     snap.linux_slot = linux_slot;
                     snap.slot_source = slot_source;
@@ -670,13 +771,23 @@ impl ToolRunner {
                         .battery_pct
                         .map(|b| format!(" · {}% Battery", b))
                         .unwrap_or_default();
+                    let db_str = if snap.dualboot_status == "installed" {
+                        " · Dual-Boot Installed"
+                    } else {
+                        ""
+                    };
                     snap.detail = format!(
-                        "{} ({}){}",
+                        "{} ({}){}{}",
                         if model.is_empty() { "23043RP34G" } else { &model },
                         if !prod.is_empty() { &prod } else { "pipa" },
-                        bat_str
+                        bat_str,
+                        db_str
                     );
-                    snap.hint = "Connected cleanly! Ready for Probe, Backup, Flash, or APK install.".into();
+                    snap.hint = if snap.dualboot_status == "installed" {
+                        "Existing Dual-Boot linux partition detected — Safe Update Mode available in Step 3.".into()
+                    } else {
+                        "Connected cleanly! Ready for Probe, Backup, Flash, or APK install.".into()
+                    };
                 }
             } else if st == "unauthorized" {
                 snap.mode = "adb_unauth".into();
@@ -939,5 +1050,20 @@ impl ToolRunner {
         std::thread::sleep(Duration::from_millis(2800));
         run_hidden(adb, &["shell", "input", "keyevent", "KEYCODE_WAKEUP"])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_fastboot_hex_bytes;
+
+    #[test]
+    fn test_parse_fastboot_hex_bytes() {
+        assert_eq!(parse_fastboot_hex_bytes("0x1000000000"), Some(68_719_476_736));
+        assert_eq!(parse_fastboot_hex_bytes("0x8000000"), Some(134_217_728));
+        assert_eq!(parse_fastboot_hex_bytes("0x0"), None);
+        assert_eq!(parse_fastboot_hex_bytes("0"), None);
+        assert_eq!(parse_fastboot_hex_bytes(""), None);
+        assert_eq!(parse_fastboot_hex_bytes("FAILED"), None);
     }
 }

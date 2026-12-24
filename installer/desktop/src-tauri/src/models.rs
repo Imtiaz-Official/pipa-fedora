@@ -103,7 +103,7 @@ pub struct LocalReleaseAssets {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSnapshot {
-    pub mode: String, // none | adb | adb_unauth | adb_offline | fastboot | installer | wrong_device | driver_issue
+    pub mode: String, // none | adb | adb_unauth | adb_offline | fastboot | installer | fedora_os | wrong_device | driver_issue
     pub adb_serial: String,
     pub adb_state: String,
     pub adb_product: String,
@@ -116,6 +116,9 @@ pub struct DeviceSnapshot {
     pub android_slot: String,
     pub linux_slot: String,
     pub slot_source: String,
+    pub dualboot_status: String, // unknown | not_installed | installed | booted_linux
+    pub linux_size_gib: Option<f64>,
+    pub esp_present: Option<bool>,
     pub serial_port: String,
     pub driver_warning: String,
     pub adb_path: Option<String>,

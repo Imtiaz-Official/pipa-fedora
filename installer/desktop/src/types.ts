@@ -98,6 +98,9 @@ export interface DeviceSnapshot {
   androidSlot: string;
   linuxSlot: string;
   slotSource: string;
+  dualbootStatus?: "unknown" | "not_installed" | "installed" | "booted_linux" | string;
+  linuxSizeGib?: number | null;
+  espPresent?: boolean | null;
   serialPort: string;
   driverWarning: string;
   adbPath: string | null;

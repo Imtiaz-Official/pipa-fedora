@@ -40,6 +40,9 @@ const INITIAL_SNAPSHOT: DeviceSnapshot = {
   androidSlot: "a",
   linuxSlot: "b",
   slotSource: "default",
+  dualbootStatus: "unknown",
+  linuxSizeGib: null,
+  espPresent: null,
   serialPort: "",
   driverWarning: "",
   adbPath: null,
@@ -129,6 +132,7 @@ export function App() {
   });
 
   const lastTransportKeyRef = useRef<string | null>(null);
+  const autoSkippedDualbootRef = useRef(false);
   const pollBusyRef = useRef(false);
 
   const pushLog = useCallback((level: string, msg: string) => {
@@ -154,6 +158,14 @@ export function App() {
       }
       lastTransportKeyRef.current = transportKey;
       setSnapshot(snap);
+      if (snap.dualbootStatus === "installed" || snap.dualbootStatus === "booted_linux") {
+        if (!autoSkippedDualbootRef.current) {
+          autoSkippedDualbootRef.current = true;
+          setSkipRepart(true);
+        }
+      } else if (snap.mode === "none") {
+        autoSkippedDualbootRef.current = false;
+      }
     },
     [pushLog]
   );

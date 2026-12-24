@@ -65,10 +65,10 @@ elif [ -n "$RPM_DIR" ]; then
         echo "ERROR: kernel-pipa-*.rpm not found in ${RPM_DIR}" >&2
         exit 1
     fi
-    VMLINUZ="$(find "${WORK}/krpm" -name vmlinuz | head -n 1)"
-    DTB="$(find "${WORK}/krpm" -name "sm8250-xiaomi-pipa.dtb" | head -n 1)"
+    VMLINUZ="$(find "${WORK}/krpm" \( -name "vmlinuz" -o -name "vmlinuz-*" \) -type f | head -n 1)"
+    DTB="$(find "${WORK}/krpm" \( -name "sm8250-xiaomi-pipa.dtb" -o -name "devicetree" \) -type f | head -n 1)"
     if [ -z "$VMLINUZ" ] || [ -z "$DTB" ]; then
-        echo "ERROR: vmlinuz or sm8250-xiaomi-pipa.dtb not found inside kernel-pipa RPMs in ${RPM_DIR}" >&2
+        echo "ERROR: vmlinuz or sm8250-xiaomi-pipa.dtb/devicetree not found inside kernel-pipa RPMs in ${RPM_DIR}" >&2
         exit 1
     fi
     cat "$VMLINUZ" "$DTB" > "$KERNEL_FINAL"
