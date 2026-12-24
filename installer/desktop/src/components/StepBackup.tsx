@@ -1,5 +1,6 @@
 import { CheckCircle2, Cpu, HardDrive, ShieldCheck } from "lucide-react";
 import { BackupSummary, ProbeInfo, formatBytes } from "../types";
+import { StudioCheckbox } from "./StudioControls";
 
 interface Props {
   probe: ProbeInfo | null;
@@ -112,15 +113,12 @@ export function StepBackup({
           </button>
         </div>
 
-        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={skipBackup}
-            onChange={(e) => onToggleSkipBackup(e.target.checked)}
-            className="studio-check"
-          />
-          I already have a verified backup saved from an earlier run
-        </label>
+        <StudioCheckbox
+          checked={skipBackup}
+          onChange={onToggleSkipBackup}
+          accent="emerald"
+          label="I already have a verified backup saved from an earlier run"
+        />
 
         {backup ? (
           <div className="studio-well rounded-xl border-emerald-500/30 p-3.5 space-y-2">

@@ -20,11 +20,13 @@ export function TitleBar({ snapshot }: Props) {
           ? snapshot.adbSerial
           : snapshot.adbState === "unauthorized"
           ? "UNAUTH"
+          : snapshot.adbState === "offline"
+          ? "OFFLINE"
           : "OFF",
       dotCls:
         snapshot.adbState === "device"
           ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
-          : snapshot.adbState === "unauthorized"
+          : snapshot.adbState === "unauthorized" || snapshot.adbState === "offline"
           ? "bg-amber-400"
           : "bg-slate-600",
     },

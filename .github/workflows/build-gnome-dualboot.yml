@@ -202,7 +202,7 @@ jobs:
       - name: Build Pipa Dual-Boot Studio
         run: |
           cd installer/desktop
-          npm install
+          npm ci
           npx tauri build --features custom-protocol
 
       - name: Collect desktop installer binaries
@@ -211,6 +211,9 @@ jobs:
           mkdir -p out-studio
           if [ "${{ matrix.platform }}" = "windows" ]; then
             cp installer/desktop/src-tauri/target/release/pipa-dualboot-studio.exe out-studio/PipaDualBootStudio-Windows-Portable.exe
+            if [ -f installer/desktop/src-tauri/target/release/WebView2Loader.dll ]; then
+              cp installer/desktop/src-tauri/target/release/WebView2Loader.dll out-studio/WebView2Loader.dll
+            fi
             nsis_exe=$(ls -1 installer/desktop/src-tauri/target/release/bundle/nsis/*.exe 2>/dev/null | head -n 1 || true)
             [ -n "$nsis_exe" ] && cp "$nsis_exe" out-studio/PipaDualBootStudio-Windows-Setup.exe || true
           else
@@ -344,9 +347,10 @@ jobs:
           files: dist/*
           draft: false
           body: |
-            Automated ARM64 CI build for Xiaomi Pad 6 (`pipa`):
-            - **1-Click Zero-TWRP PC Dual-Boot Installer (`PipaDualBoot-Installer.zip` + `pipa-installer-boot.img`)** — Modern dark-mode GUI wizard (`install-dualboot.bat` / `install-dualboot.sh`, supports local already-downloaded releases or auto-downloading from GitHub), automatic SHA-256 verified backups (`gpt_sda.bin`, `boot_a.img`, `dtbo_a.img`), safe 1 MiB-aligned `sgdisk` repartitioning, flashing, and first-boot account/Wi-Fi provisioning — no TWRP or root required.
-            - **Fedora 45 GNOME** (`boot-gnome.img` + full unsplit `pipa-fedora-45-gnome-*.zip`) with `cma=384M` camera DMA buffer pool, patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` GPU SoftISP), `ibus`/`ibus-gtk4` Wayland OSK fix, `ssc-accel` auto-rotation udev rule & persist sensor seeding, `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM rotation permissions, and safe **Reboot to Android** launcher.
+            Automated CI build for Xiaomi Pad 6 (`pipa`):
+            - **Pipa Dual-Boot Studio v2.0** (`PipaDualBootStudio-Windows-Setup.exe`, `PipaDualBootStudio-Windows-Portable.exe`, `PipaDualBootStudio-Linux-x86_64.AppImage`, `PipaDualBootStudio-Linux-amd64.deb`) — Flagship native Tauri v2 + Rust + React/Tailwind desktop installer (no Python required), featuring live ADB/Fastboot/USB-Serial diagnostics, SHA-256 verified PC backup, interactive UFS storage sizing, PC-detected timezone & Wi-Fi provisioning, and `pipa-installer-boot.img` Zero-TWRP automation.
+            - **Companion CLI / Lightweight Installer (`PipaDualBoot-Installer.zip` + `pipa-installer-boot.img`)** — Headless CLI / Tkinter fallback (`install-dualboot.bat` / `install-dualboot.sh`).
+            - **Fedora 45 GNOME** (`boot-gnome.img` + full unsplit `pipa-fedora-45-gnome-*.zip` / `.tar.zst`) with `cma=384M` camera DMA buffer pool, patched `libcamera` (`0.7.2-7.pipa` with `ov13b10` & `hi846` GPU SoftISP), `ibus`/`ibus-gtk4` Wayland OSK fix, `ssc-accel` auto-rotation udev rule & persist sensor seeding, `pipewire-plugin-libcamera`, `snapshot`, `pipa-sensors`, fixed GDM rotation permissions, and safe **Reboot to Android** launcher.
             - **Patched `kernel-pipa 7.1.7-2.pipa.fc45`** (`CONFIG_VIDEO_OV13B10=m` + V4L2 selection API, `hi846` reset sequencing fix, `nanosic-hex.patch`, 9.5V PPS `sc8551` fast-charging DTOs).
             - **`PipaDualBootSwitcher.apk`** (`io.pipa.dualboot` — Magisk/KernelSU A/B switcher + exact byte-aligned Partition Calculator + Boot/DTBO backup + Quick Settings tile).
             - **`u-boot-pipa.img`** (mainline U-Boot for `qcom/sm8250-xiaomi-pipa`, testable with `fastboot boot u-boot-pipa.img`).

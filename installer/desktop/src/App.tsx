@@ -64,6 +64,7 @@ export function App() {
   const [plan, setPlan] = useState<RepartitionPlan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [detectedTz, setDetectedTz] = useState("UTC");
+  const [accountReviewed, setAccountReviewed] = useState(false);
   const [config, setConfig] = useState<FirstBootConfig>({
     username: "user",
     password: "147147",
@@ -307,11 +308,19 @@ export function App() {
       await invoke("fix_brightness_adb");
     });
 
+  const navigateStep = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(STEPS.length - 1, nextIdx));
+    if (step === 3 && clamped !== 3 && config.username && config.password && config.hostname) {
+      setAccountReviewed(true);
+    }
+    setStep(clamped);
+  };
+
   const stepDone = [
     Boolean(assets.fedoraArchive || (assets.bootImg && assets.rootImg)),
     Boolean(backup || skipBackup),
     Boolean(skipRepart || probe?.hasLinux),
-    Boolean(config.username && config.password && config.hostname),
+    Boolean(accountReviewed && config.username && config.password && config.hostname),
     false,
   ];
 
@@ -327,7 +336,7 @@ export function App() {
           stepDone={stepDone}
           snapshot={snapshot}
           busy={busy}
-          onSelectStep={setStep}
+          onSelectStep={navigateStep}
           onScan={() => pollDevice(true)}
           onRestoreAndroid={handleRestoreAndroid}
           onFixBrightness={handleFixBrightness}
@@ -351,7 +360,7 @@ export function App() {
               {STEPS.map((st, idx) => (
                 <button
                   key={st.title}
-                  onClick={() => setStep(idx)}
+                  onClick={() => navigateStep(idx)}
                   title={st.title}
                   className={`h-1.5 rounded-full transition-all cursor-pointer ${
                     idx === step
@@ -415,7 +424,10 @@ export function App() {
               <StepAccount
                 config={config}
                 detectedTimezone={detectedTz}
-                onChange={setConfig}
+                onChange={(c) => {
+                  setConfig(c);
+                  setAccountReviewed(true);
+                }}
               />
             )}
             {step === 4 && (
@@ -479,7 +491,7 @@ export function App() {
               </span>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setStep((s) => Math.max(0, s - 1))}
+                  onClick={() => navigateStep(step - 1)}
                   disabled={step === 0}
                   className="px-3.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
                 >
@@ -487,7 +499,7 @@ export function App() {
                   Back
                 </button>
                 <button
-                  onClick={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
+                  onClick={() => navigateStep(step + 1)}
                   disabled={step === STEPS.length - 1}
                   className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 hover:brightness-110 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-35 cursor-pointer shadow-md shadow-sky-500/20"
                 >

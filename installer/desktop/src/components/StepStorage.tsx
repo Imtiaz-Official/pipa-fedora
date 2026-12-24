@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, Lock } from "lucide-react";
 import { useState } from "react";
 import { ProbeInfo, RepartitionPlan } from "../types";
+import { StudioCheckbox } from "./StudioControls";
 
 interface Props {
   probe: ProbeInfo | null;
@@ -68,15 +69,14 @@ export function StepStorage({
               Exact 4096-byte UFS LBA arithmetic · 1 MiB aligned · preserves partition 33 (<code className="font-mono">rescue</code>).
             </p>
           </div>
-          <label className="inline-flex items-center gap-2 text-xs text-slate-200 bg-white/[0.04] border border-white/[0.08] px-3 py-1.5 rounded-xl cursor-pointer">
-            <input
-              type="checkbox"
+          <div className="bg-white/[0.04] border border-white/[0.08] px-3 py-1.5 rounded-xl">
+            <StudioCheckbox
               checked={skipRepart}
-              onChange={(e) => onToggleSkipRepart(e.target.checked)}
-              className="studio-check"
+              onChange={onToggleSkipRepart}
+              accent="emerald"
+              label="Skip Repartitioning"
             />
-            Skip Repartitioning
-          </label>
+          </div>
         </div>
 
         {/* 3 Live Metric Cards */}
@@ -181,16 +181,12 @@ export function StepStorage({
                 </button>
               ))}
             </div>
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeEsp}
-                disabled={skipRepart}
-                onChange={(e) => onToggleEsp(e.target.checked)}
-                className="studio-check"
-              />
-              Include 128 MiB FAT32 ESP (U-Boot)
-            </label>
+            <StudioCheckbox
+              checked={includeEsp}
+              disabled={skipRepart}
+              onChange={onToggleEsp}
+              label="Include 128 MiB FAT32 ESP (U-Boot)"
+            />
           </div>
         </div>
 

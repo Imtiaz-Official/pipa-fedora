@@ -1,6 +1,7 @@
 import { Eye, EyeOff, Globe, Wifi } from "lucide-react";
 import { useState } from "react";
 import { FirstBootConfig } from "../types";
+import { StudioCheckbox, StudioSelect } from "./StudioControls";
 
 const COMMON_TIMEZONES = [
   "UTC",
@@ -30,7 +31,9 @@ interface Props {
 }
 
 export function StepAccount({ config, detectedTimezone, onChange }: Props) {
-  const [showPass, setShowPass] = useState(false);
+  const [showUserPass, setShowUserPass] = useState(true);
+  const [showRootPass, setShowRootPass] = useState(false);
+  const [showWifiPass, setShowWifiPass] = useState(false);
 
   const tzOptions = Array.from(new Set([detectedTimezone, ...COMMON_TIMEZONES].filter(Boolean)));
   const set = <K extends keyof FirstBootConfig>(k: K, v: FirstBootConfig[K]) =>
@@ -39,7 +42,7 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
   return (
     <div className="space-y-4">
       <section className="studio-card rounded-2xl p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-100">
               First-Boot Provisioning (<code className="font-mono text-sky-300">/etc/pipa-firstboot.env</code>)
@@ -48,14 +51,9 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
               Applied automatically on Fedora&apos;s first boot (account, hostname, timezone, auto-login, Wi-Fi, <code className="font-mono">resize2fs</code>), then deleted.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowPass(!showPass)}
-            className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-slate-300 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            {showPass ? "Hide" : "Show"}
-          </button>
+          <div className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-400/25 text-sky-300 shrink-0">
+            {config.username || "user"}@{config.hostname || "pipa-fedora"}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -79,27 +77,51 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
             />
           </label>
 
-          <label className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-300">User Password</span>
-            <input
-              type={showPass ? "text" : "password"}
-              value={config.password}
-              onChange={(e) => set("password", e.target.value)}
-              className="studio-well w-full rounded-xl px-3.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400/60"
-            />
-          </label>
+          <div className="space-y-1.5">
+            <label htmlFor="pipa-user-pass" className="block text-xs font-medium text-slate-300">User Password</label>
+            <div className="relative">
+              <input
+                id="pipa-user-pass"
+                type={showUserPass ? "text" : "password"}
+                value={config.password}
+                onChange={(e) => set("password", e.target.value)}
+                className="studio-well w-full rounded-xl pl-3.5 pr-9 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400/60"
+              />
+              <button
+                type="button"
+                onClick={() => setShowUserPass((v) => !v)}
+                title={showUserPass ? "Hide user password" : "Show user password"}
+                aria-label="Toggle user password visibility"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-sky-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
+              >
+                {showUserPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
 
-          <label className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-300">Root Password</span>
-            <input
-              type={showPass ? "text" : "password"}
-              value={config.rootPassword}
-              onChange={(e) => set("rootPassword", e.target.value)}
-              className="studio-well w-full rounded-xl px-3.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400/60"
-            />
-          </label>
+          <div className="space-y-1.5">
+            <label htmlFor="pipa-root-pass" className="block text-xs font-medium text-slate-300">Root Password</label>
+            <div className="relative">
+              <input
+                id="pipa-root-pass"
+                type={showRootPass ? "text" : "password"}
+                value={config.rootPassword}
+                onChange={(e) => set("rootPassword", e.target.value)}
+                className="studio-well w-full rounded-xl pl-3.5 pr-9 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400/60"
+              />
+              <button
+                type="button"
+                onClick={() => setShowRootPass((v) => !v)}
+                title={showRootPass ? "Hide root password" : "Show root password"}
+                aria-label="Toggle root password visibility"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-sky-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
+              >
+                {showRootPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
 
-          <label className="space-y-1.5">
+          <div className="space-y-1.5">
             <span className="text-xs font-medium text-slate-300 flex items-center gap-2">
               <Globe className="w-3.5 h-3.5 text-sky-400" />
               Timezone
@@ -109,29 +131,23 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
                 </span>
               )}
             </span>
-            <select
+            <StudioSelect
               value={config.timezone}
-              onChange={(e) => set("timezone", e.target.value)}
-              className="studio-well w-full rounded-xl px-3.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400/60"
-            >
-              {tzOptions.map((tz) => (
-                <option key={tz} value={tz} className="bg-[#0B0F1A]">
-                  {tz}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={(tz) => set("timezone", tz)}
+              options={tzOptions.map((tz) => ({
+                value: tz,
+                label: tz,
+                badge: tz === detectedTimezone && tz !== "UTC" ? "PC" : undefined,
+              }))}
+            />
+          </div>
 
           <div className="flex items-end pb-2">
-            <label className="inline-flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={config.autologin}
-                onChange={(e) => set("autologin", e.target.checked)}
-                className="studio-check"
-              />
-              Enable GNOME Automatic Login on Boot
-            </label>
+            <StudioCheckbox
+              checked={config.autologin}
+              onChange={(v) => set("autologin", v)}
+              label="Enable GNOME Automatic Login on Boot"
+            />
           </div>
         </div>
 
@@ -150,15 +166,27 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
             />
           </label>
 
-          <label className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-300">Wi-Fi Password</span>
-            <input
-              type={showPass ? "text" : "password"}
-              value={config.wifiPass}
-              onChange={(e) => set("wifiPass", e.target.value)}
-              className="studio-well w-full rounded-xl px-3.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400/60"
-            />
-          </label>
+          <div className="space-y-1.5">
+            <label htmlFor="pipa-wifi-pass" className="block text-xs font-medium text-slate-300">Wi-Fi Password</label>
+            <div className="relative">
+              <input
+                id="pipa-wifi-pass"
+                type={showWifiPass ? "text" : "password"}
+                value={config.wifiPass}
+                onChange={(e) => set("wifiPass", e.target.value)}
+                className="studio-well w-full rounded-xl pl-3.5 pr-9 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400/60"
+              />
+              <button
+                type="button"
+                onClick={() => setShowWifiPass((v) => !v)}
+                title={showWifiPass ? "Hide Wi-Fi password" : "Show Wi-Fi password"}
+                aria-label="Toggle Wi-Fi password visibility"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-sky-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
+              >
+                {showWifiPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
         </div>
       </section>
     </div>
