@@ -2,9 +2,10 @@
 Name=Pipa Updater
 Comment=Check and install Pad 6 kernel, driver, and GNOME updates without losing data
 Exec=/usr/local/bin/pipa-updater-gui
-Icon=org.pipalinux.Updater
+Icon=/usr/share/icons/hicolor/scalable/apps/org.pipalinux.Updater.svg
 Terminal=false
 Type=Application
 Categories=System;Settings;
 Keywords=update;ota;kernel;pipa;fedora;
 StartupNotify=true
+StartupWMClass=org.pipalinux.Updater
