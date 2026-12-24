@@ -33,8 +33,10 @@ interface Props {
   onVerifyFileSha256: (path: string) => Promise<BackupFileResult | null>;
   onRamBootUboot: (uBootPath: string) => Promise<void>;
   onRestoreBackup: (backupDir: string) => Promise<void>;
+  onRebootRecovery: () => Promise<void>;
   onRemoveDualBoot: (confirmToken: string) => Promise<void>;
   onInstallTools: () => Promise<void>;
+  onSetSlotOverride: (slot: string | null) => Promise<void>;
 }
 
 type RecoveryTab = "diagnostics" | "boot" | "uninstall";
@@ -49,8 +51,10 @@ export function RecoveryModal({
   onVerifyFileSha256,
   onRamBootUboot,
   onRestoreBackup,
+  onRebootRecovery,
   onRemoveDualBoot,
   onInstallTools,
+  onSetSlotOverride,
 }: Props) {
   const [tab, setTab] = useState<RecoveryTab>("diagnostics");
   const [verifyPath, setVerifyPath] = useState("");
@@ -168,9 +172,17 @@ export function RecoveryModal({
     }
   };
 
+  const aSlot = (snapshot.androidSlot || "a").toLowerCase();
+  const lSlot = (snapshot.linuxSlot || "b").toLowerCase();
+  const aUpper = aSlot.toUpperCase();
+  const lUpper = lSlot.toUpperCase();
+  const slotSource = snapshot.slotSource || "default";
+  const overrideMode: "auto" | "a" | "b" =
+    slotSource === "manual" ? (aSlot === "b" ? "b" : "a") : "auto";
+
   const handleBrowseBackupDir = async () => {
     const sel = await openDialog({
-      title: "Select Slot A Backup Folder (boot_a.img + dtbo_a.img)",
+      title: "Select Stock Backup Folder (boot_a/dtbo_a or boot_b/dtbo_b)",
       directory: true,
       multiple: false,
     });
@@ -181,7 +193,7 @@ export function RecoveryModal({
 
   const tabs: Array<{ id: RecoveryTab; label: string }> = [
     { id: "diagnostics", label: "Diagnostics & Checksum" },
-    { id: "boot", label: "U-Boot & Slot A Restore" },
+    { id: "boot", label: `U-Boot & Slot ${aUpper} Restore` },
     { id: "uninstall", label: "Uninstall Dual-Boot" },
   ];
 
@@ -293,6 +305,53 @@ export function RecoveryModal({
                   </div>
                 </div>
 
+                <div className="bg-[#0D0F13] border border-[#1C2029] rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[11px] text-[#6B7280]">
+                      Dual-Boot Slot Mapping{" "}
+                      <span className="font-mono text-[#9CA3AF]">({slotSource})</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px]">
+                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        Active (Android): Slot {aUpper}
+                      </span>
+                      <span className="text-[#4B5563]">·</span>
+                      <span className="inline-flex items-center gap-1.5 text-[#60A5FA]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#2F81F7]" />
+                        Target (Linux): Slot {lUpper}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#090B0E] border border-[#1C2029] shrink-0">
+                    {(
+                      [
+                        { id: "auto", label: "Auto", arg: null },
+                        { id: "a", label: "Android: A", arg: "a" },
+                        { id: "b", label: "Android: B", arg: "b" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = overrideMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onSetSlotOverride(opt.arg)}
+                          className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                            active
+                              ? "bg-[#1A1E26] text-[#F3F4F6] border border-[#2B313F]"
+                              : "text-[#9CA3AF] hover:text-[#F3F4F6] border border-transparent"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {snapshot.driverWarning && (
                   <div className="rounded-lg bg-[#1A140B] border border-[#4D3816] p-3 space-y-1">
                     <div className="flex items-start gap-2 text-xs text-[#FCD34D]">
@@ -346,6 +405,11 @@ export function RecoveryModal({
                     type="text"
                     value={verifyPath}
                     onChange={(e) => setVerifyPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !busy && !verifying && verifyPath.trim()) {
+                        handleRunVerify();
+                      }
+                    }}
                     placeholder="Select Fedora archive, boot.img, root.img..."
                     className="flex-1 min-w-0 rounded-lg bg-[#0D0F13] border border-[#222630] px-3 py-1.5 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#2F81F7]"
                   />
@@ -353,7 +417,7 @@ export function RecoveryModal({
                     type="button"
                     disabled={busy || verifying}
                     onClick={handleBrowseVerify}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-[#9CA3AF]" />
                     Browse
@@ -362,7 +426,7 @@ export function RecoveryModal({
                     type="button"
                     disabled={busy || verifying || !verifyPath.trim()}
                     onClick={handleRunVerify}
-                    className="px-3 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
                     {verifying ? "Hashing..." : "Verify"}
                   </button>
@@ -434,6 +498,11 @@ export function RecoveryModal({
                     type="text"
                     value={uBootPath}
                     onChange={(e) => setUBootPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !busy && uBootPath.trim()) {
+                        onRamBootUboot(uBootPath.trim());
+                      }
+                    }}
                     placeholder="Path to u-boot-pipa.img..."
                     className="flex-1 min-w-0 rounded-lg bg-[#0D0F13] border border-[#222630] px-3 py-1.5 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#2F81F7]"
                   />
@@ -441,7 +510,7 @@ export function RecoveryModal({
                     type="button"
                     disabled={busy}
                     onClick={handleBrowseUBoot}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-[#9CA3AF]" />
                     Browse
@@ -450,7 +519,7 @@ export function RecoveryModal({
                     type="button"
                     disabled={busy || !uBootPath.trim()}
                     onClick={() => onRamBootUboot(uBootPath.trim())}
-                    className="px-3 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
                     RAM-Boot
                   </button>
@@ -462,7 +531,7 @@ export function RecoveryModal({
                   <div className="flex items-center gap-2">
                     <RotateCcw className="w-3.5 h-3.5 text-[#2F81F7]" />
                     <h3 className="text-xs font-semibold text-[#F3F4F6]">
-                      Restore Stock Slot A Backup
+                      Restore Stock Slot {aUpper} Backup
                     </h3>
                   </div>
                   {backup && (
@@ -472,14 +541,20 @@ export function RecoveryModal({
                   )}
                 </div>
                 <p className="text-[11.5px] text-[#9CA3AF] leading-relaxed">
-                  Flashes saved <span className="font-mono text-[#E5E7EB]">boot_a.img</span> and{" "}
-                  <span className="font-mono text-[#E5E7EB]">dtbo_a.img</span> back to Slot A and boots HyperOS.
+                  Flashes saved <span className="font-mono text-[#E5E7EB]">boot_a/dtbo_a</span> or{" "}
+                  <span className="font-mono text-[#E5E7EB]">boot_b/dtbo_b</span> back to Android
+                  Slot {aUpper} and boots HyperOS.
                 </p>
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
                     value={backupDir}
                     onChange={(e) => setBackupDir(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !busy && backupDir.trim()) {
+                        onRestoreBackup(backupDir.trim());
+                      }
+                    }}
                     placeholder="Backup folder path..."
                     className="flex-1 min-w-0 rounded-lg bg-[#0D0F13] border border-[#222630] px-3 py-1.5 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#2F81F7]"
                   />
@@ -487,7 +562,7 @@ export function RecoveryModal({
                     type="button"
                     disabled={busy}
                     onClick={handleBrowseBackupDir}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-[#9CA3AF]" />
                     Folder
@@ -496,9 +571,38 @@ export function RecoveryModal({
                     type="button"
                     disabled={busy || !backupDir.trim()}
                     onClick={() => onRestoreBackup(backupDir.trim())}
-                    className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#F3F4F6] transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#F3F4F6] transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
-                    Restore Slot A
+                    Restore Slot {aUpper}
+                  </button>
+                </div>
+              </section>
+
+              <section className="bg-[#13161C] border border-[#222630] rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                    <h3 className="text-xs font-semibold text-[#F3F4F6]">
+                      Boot Mi Recovery (Wipe Android Data)
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#9CA3AF]">
+                    Slot {aUpper}
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-[#9CA3AF] leading-relaxed">
+                  Activates Android Slot {aUpper} and reboots into Mi Recovery. After repartitioning, select{" "}
+                  <span className="font-mono text-[#E5E7EB]">Wipe Data &rarr; Wipe All Data</span> so HyperOS formats the smaller{" "}
+                  <span className="font-mono text-[#E5E7EB]">userdata</span> partition cleanly.
+                </p>
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onRebootRecovery()}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-medium text-amber-300 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                  >
+                    Boot Mi Recovery (Slot {aUpper})
                   </button>
                 </div>
               </section>
@@ -515,7 +619,7 @@ export function RecoveryModal({
                   </h3>
                   <p className="text-[11.5px] text-[#FCA5A5] leading-relaxed">
                     Deletes the Fedora <span className="font-mono">linux</span> and <span className="font-mono">esp</span> partitions, restores{" "}
-                    <span className="font-mono">userdata</span> to full UFS capacity, and sets Slot A active. Android{" "}
+                    <span className="font-mono">userdata</span> to full UFS capacity, and sets Slot {aUpper} active. Android{" "}
                     <span className="font-mono">userdata</span> must be formatted/restored once afterward.
                   </p>
                 </div>
@@ -530,6 +634,11 @@ export function RecoveryModal({
                   type="text"
                   value={removeToken}
                   onChange={(e) => setRemoveToken(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !busy && removeToken.trim() === "REMOVE_DUALBOOT") {
+                      onRemoveDualBoot(removeToken.trim());
+                    }
+                  }}
                   placeholder="REMOVE_DUALBOOT"
                   className="w-44 rounded-lg px-3 py-1.5 text-xs font-mono bg-[#0D0F13] border border-[#4A1D24] text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#EF4444]"
                 />
@@ -537,7 +646,7 @@ export function RecoveryModal({
                   type="button"
                   disabled={busy || removeToken.trim() !== "REMOVE_DUALBOOT"}
                   onClick={() => onRemoveDualBoot(removeToken.trim())}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#DC2626] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#DC2626] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Uninstall &amp; Reclaim

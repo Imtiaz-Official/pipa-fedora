@@ -1,7 +1,10 @@
-import { Eye, EyeOff, Globe, Wifi } from "lucide-react";
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Globe, UserCheck, Wifi } from "lucide-react";
 import { useState } from "react";
 import { FirstBootConfig } from "../types";
 import { StudioCheckbox, StudioSelect } from "./StudioControls";
+
+const USERNAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+const HOSTNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$/;
 
 const COMMON_TIMEZONES = [
   "UTC",
@@ -27,10 +30,20 @@ const COMMON_TIMEZONES = [
 interface Props {
   config: FirstBootConfig;
   detectedTimezone: string;
+  hasInstallerBoot: boolean;
+  busy: boolean;
   onChange: (cfg: FirstBootConfig) => void;
+  onProvisionExisting: () => void;
 }
 
-export function StepAccount({ config, detectedTimezone, onChange }: Props) {
+export function StepAccount({
+  config,
+  detectedTimezone,
+  hasInstallerBoot,
+  busy,
+  onChange,
+  onProvisionExisting,
+}: Props) {
   const [showUserPass, setShowUserPass] = useState(true);
   const [showRootPass, setShowRootPass] = useState(false);
   const [showWifiPass, setShowWifiPass] = useState(false);
@@ -38,6 +51,11 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
   const tzOptions = Array.from(new Set([detectedTimezone, ...COMMON_TIMEZONES].filter(Boolean)));
   const set = <K extends keyof FirstBootConfig>(k: K, v: FirstBootConfig[K]) =>
     onChange({ ...config, [k]: v });
+
+  const usernameValid = USERNAME_RE.test(config.username);
+  const passwordValid = config.password.length > 0;
+  const hostnameValid = HOSTNAME_RE.test(config.hostname);
+  const allValid = usernameValid && passwordValid && hostnameValid;
 
   return (
     <div className="space-y-4">
@@ -64,8 +82,16 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
               type="text"
               value={config.username}
               onChange={(e) => set("username", e.target.value)}
-              className="w-full rounded-lg bg-[#0D0F13] border border-[#222630] px-3 py-2 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#2F81F7] transition-colors"
+              className={`w-full rounded-lg bg-[#0D0F13] border px-3 py-2 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none transition-colors ${
+                usernameValid ? "border-[#222630] focus:border-[#2F81F7]" : "border-[#EF4444]/70 focus:border-[#EF4444]"
+              }`}
             />
+            {!usernameValid && (
+              <p className="text-[11px] text-[#FCA5A5] flex items-center gap-1">
+                <AlertCircle className="w-3 h-3 shrink-0" />
+                Use lowercase a-z, 0-9, &apos;_&apos; or &apos;-&apos;, starting with a lowercase letter.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -77,8 +103,16 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
               type="text"
               value={config.hostname}
               onChange={(e) => set("hostname", e.target.value)}
-              className="w-full rounded-lg bg-[#0D0F13] border border-[#222630] px-3 py-2 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#2F81F7] transition-colors"
+              className={`w-full rounded-lg bg-[#0D0F13] border px-3 py-2 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none transition-colors ${
+                hostnameValid ? "border-[#222630] focus:border-[#2F81F7]" : "border-[#EF4444]/70 focus:border-[#EF4444]"
+              }`}
             />
+            {!hostnameValid && (
+              <p className="text-[11px] text-[#FCA5A5] flex items-center gap-1">
+                <AlertCircle className="w-3 h-3 shrink-0" />
+                Use letters, digits, &apos;-&apos; or &apos;.&apos;.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -91,7 +125,9 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
                 type={showUserPass ? "text" : "password"}
                 value={config.password}
                 onChange={(e) => set("password", e.target.value)}
-                className="w-full rounded-lg bg-[#0D0F13] border border-[#222630] pl-3 pr-9 py-2 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#2F81F7] transition-colors"
+                className={`w-full rounded-lg bg-[#0D0F13] border pl-3 pr-9 py-2 text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none transition-colors ${
+                  passwordValid ? "border-[#222630] focus:border-[#2F81F7]" : "border-[#EF4444]/70 focus:border-[#EF4444]"
+                }`}
               />
               <button
                 type="button"
@@ -103,6 +139,12 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
                 {showUserPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               </button>
             </div>
+            {!passwordValid && (
+              <p className="text-[11px] text-[#FCA5A5] flex items-center gap-1">
+                <AlertCircle className="w-3 h-3 shrink-0" />
+                Password cannot be empty.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -199,6 +241,33 @@ export function StepAccount({ config, detectedTimezone, onChange }: Props) {
             </div>
           </div>
         </div>
+      </section>
+
+      <section className="bg-[#13161C] border border-[#222630] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h4 className="text-sm font-medium text-[#F3F4F6] flex items-center gap-2">
+            {allValid ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <UserCheck className="w-4 h-4 text-[#2F81F7] shrink-0" />
+            )}
+            Apply to Existing Fedora Install (Optional)
+          </h4>
+          <p className="text-xs text-[#9CA3AF] mt-0.5">
+            {hasInstallerBoot
+              ? "Already have Fedora flashed as user/147147? Write this account, password, timezone & Wi-Fi directly onto the existing linux partition without erasing files."
+              : "Select pipa-installer-boot.img in Step 1 to update account/password on an existing Fedora install without reflashing."}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onProvisionExisting}
+          disabled={busy || !hasInstallerBoot || !allValid}
+          className="px-3.5 py-2 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+        >
+          <UserCheck className="w-3.5 h-3.5 text-[#2F81F7]" />
+          Apply Without Reflashing
+        </button>
       </section>
     </div>
   );

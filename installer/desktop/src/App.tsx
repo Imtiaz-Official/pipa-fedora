@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, ArrowRight, Gauge } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Gauge } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConsoleDrawer } from "./components/ConsoleDrawer";
 import { GptTableModal } from "./components/GptTableModal";
@@ -37,6 +37,9 @@ const INITIAL_SNAPSHOT: DeviceSnapshot = {
   fastbootProduct: "",
   fastbootSlot: "",
   fastbootUnlocked: null,
+  androidSlot: "a",
+  linuxSlot: "b",
+  slotSource: "default",
   serialPort: "",
   driverWarning: "",
   adbPath: null,
@@ -117,7 +120,7 @@ export function App() {
   });
 
   const [logs, setLogs] = useState<LogEvent[]>([]);
-  const [consoleVisible, setConsoleVisible] = useState(true);
+  const [consoleVisible, setConsoleVisible] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent>({
     percent: 0,
     message: "Ready.",
@@ -125,8 +128,7 @@ export function App() {
     etaSecs: null,
   });
 
-  const lastModeRef = useRef<string | null>(null);
-  const noneStreakRef = useRef(0);
+  const lastTransportKeyRef = useRef<string | null>(null);
   const pollBusyRef = useRef(false);
 
   const pushLog = useCallback((level: string, msg: string) => {
@@ -135,13 +137,37 @@ export function App() {
     setLogs((prev) => [...prev.slice(-299), { level, message: msg, timestamp: ts }]);
   }, []);
 
-  // Listen to Rust live events + initialize timezone & local files
+  const applySnapshot = useCallback(
+    (snap: DeviceSnapshot, forceLog = false) => {
+      const transportKey = `${snap.mode}|${snap.adbSerial}|${snap.fastbootSerial}|${snap.serialPort}`;
+      if (
+        forceLog ||
+        (lastTransportKeyRef.current !== null && lastTransportKeyRef.current !== transportKey)
+      ) {
+        const lvl =
+          snap.mode === "adb" || snap.mode === "fastboot" || snap.mode === "installer"
+            ? "OK"
+            : snap.mode === "wrong_device"
+            ? "ERR"
+            : "INFO";
+        pushLog(lvl, `USB Detection: ${snap.headline} — ${snap.detail}`);
+      }
+      lastTransportKeyRef.current = transportKey;
+      setSnapshot(snap);
+    },
+    [pushLog]
+  );
+
+  // Subscribe to Rust push events (logs, progress, and instant USB snapshots)
   useEffect(() => {
     const unlistenLog = listen<LogEvent>("pipa://log", (ev) => {
       setLogs((prev) => [...prev.slice(-299), ev.payload]);
     });
     const unlistenProg = listen<ProgressEvent>("pipa://progress", (ev) => {
       setProgress(ev.payload);
+    });
+    const unlistenSnap = listen<DeviceSnapshot>("pipa://snapshot", (ev) => {
+      applySnapshot(ev.payload, false);
     });
 
     invoke<string>("get_pc_timezone").then((tz) => {
@@ -153,44 +179,26 @@ export function App() {
     return () => {
       unlistenLog.then((f) => f());
       unlistenProg.then((f) => f());
+      unlistenSnap.then((f) => f());
     };
-  }, []);
+  }, [applySnapshot]);
 
-  // Live USB device polling every 2.2s with debounce against transient reconnect glitches
   const pollDevice = useCallback(
     async (manual = false) => {
       if (pollBusyRef.current || busy) return;
       pollBusyRef.current = true;
       try {
         const snap = await invoke<DeviceSnapshot>("get_device_snapshot");
-        if (snap.mode === "none" && !manual && lastModeRef.current && lastModeRef.current !== "none") {
-          noneStreakRef.current += 1;
-          if (noneStreakRef.current < 2) return;
-        } else {
-          noneStreakRef.current = 0;
-        }
-        if (manual || (lastModeRef.current !== null && lastModeRef.current !== snap.mode)) {
-          const lvl =
-            snap.mode === "adb" || snap.mode === "fastboot" || snap.mode === "installer"
-              ? "OK"
-              : snap.mode === "wrong_device"
-              ? "ERR"
-              : "INFO";
-          pushLog(lvl, `USB Detection: ${snap.headline} (${snap.detail})`);
-        }
-        lastModeRef.current = snap.mode;
-        setSnapshot(snap);
+        applySnapshot(snap, manual);
       } finally {
         pollBusyRef.current = false;
       }
     },
-    [busy, pushLog]
+    [applySnapshot, busy]
   );
 
   useEffect(() => {
     pollDevice(false);
-    const id = setInterval(() => pollDevice(false), 2200);
-    return () => clearInterval(id);
   }, [pollDevice]);
 
   // Recompute LBA plan whenever probe/size/esp changes
@@ -297,18 +305,53 @@ export function App() {
       });
       setProbe(newProbe);
       setSkipRepart(true);
+      const aUpper = (snapshot.androidSlot || "a").toUpperCase();
+      const lUpper = (snapshot.linuxSlot || "b").toUpperCase();
       await showAlert(
-        "Repartition complete! Next, click 'Switch to Android' once so Android formats the smaller userdata cleanly, then continue to Steps 4 & 5.",
+        `Repartition complete! Open 'Recovery & Utilities -> Boot Mi Recovery (Slot ${aUpper})' (or hold Vol Up + Power on Slot ${aUpper}) and choose Wipe Data -> Wipe All Data so HyperOS formats userdata cleanly, then continue to Steps 4 & 5 (targets Slot ${lUpper}).`,
         "Repartition Complete",
         "success"
       );
     });
 
+  const handleProvisionExisting = async () => {
+    if (!assets.installerBootImg) {
+      await showAlert(
+        "Select or download pipa-installer-boot.img in Step 1 first so Studio can mount the existing Linux partition safely.",
+        "Installer Boot Image Required",
+        "warning"
+      );
+      return;
+    }
+    const lUpper = (snapshot.linuxSlot || "b").toUpperCase();
+    const ok = await showConfirm(
+      `Apply '${config.username}@${config.hostname}' (password, timezone${
+        config.wifiSsid.trim() ? `, Wi-Fi '${config.wifiSsid.trim()}'` : ""
+      }) to your ALREADY-INSTALLED Fedora Linux partition without erasing files, then boot Slot ${lUpper}?`,
+      "Apply to Existing Fedora Install",
+      "info",
+      "Apply & Reboot"
+    );
+    if (!ok) return;
+    await runAction(async () => {
+      const msgText = await invoke<string>("provision_existing_linux", {
+        installerBootPath: assets.installerBootImg?.path ?? null,
+        cfg: config,
+      });
+      pushLog("OK", msgText);
+      await showAlert(msgText, "Account Provisioned", "success");
+    });
+  };
+
   const handleFlash = async (dryRun: boolean) => {
     if (!dryRun) {
+      const aSlot = (snapshot.androidSlot || "a").toLowerCase();
+      const lSlot = (snapshot.linuxSlot || "b").toLowerCase();
+      const aUpper = aSlot.toUpperCase();
+      const lUpper = lSlot.toUpperCase();
       const ok = await showConfirm(
-        "Flash Fedora 45 GNOME to Slot B (boot_b + linux + erase dtbo_b) and reboot into Fedora?\n\nYour Android Slot A (boot_a + dtbo_a) will NOT be modified.",
-        "Confirm Slot B Flash",
+        `Flash Fedora 45 GNOME to Slot ${lUpper} (boot_${lSlot} + linux + erase dtbo_${lSlot}) and reboot into Fedora?\n\nYour Android Slot ${aUpper} (boot_${aSlot} + dtbo_${aSlot}) will NOT be modified.`,
+        `Confirm Slot ${lUpper} Flash`,
         "warning",
         "Flash & Boot"
       );
@@ -335,17 +378,26 @@ export function App() {
   };
 
   const handleRestoreAndroid = async () => {
+    const aUpper = (snapshot.androidSlot || "a").toUpperCase();
     if (snapshot.mode === "adb") {
       await showAlert(
-        "Your Xiaomi Pad 6 is already booted into Android (ADB connected on Slot A).",
+        `Your Xiaomi Pad 6 is already booted into Android (ADB connected on Slot ${aUpper}).`,
         "Already on Android",
         "info"
       );
       return;
     }
+    if (snapshot.mode === "fedora_os") {
+      await showAlert(
+        `Tablet is currently running Fedora 45 GNOME (${snapshot.serialPort}).\n\nUse the 'Switch to Android' icon inside Fedora, or hold Volume Down + Power to enter Fastboot first.`,
+        "Fedora OS Active",
+        "info"
+      );
+      return;
+    }
     const ok = await showConfirm(
-      "Switch active boot slot back to Slot A (Android / HyperOS) and reboot?",
-      "Switch to Android (Slot A)",
+      `Switch active boot slot back to Slot ${aUpper} (Android / HyperOS) and reboot?`,
+      `Switch to Android (Slot ${aUpper})`,
       "info",
       "Switch & Reboot"
     );
@@ -353,6 +405,46 @@ export function App() {
     await runAction(async () => {
       const msgText = await invoke<string>("restore_android_slot_a");
       pushLog("OK", msgText);
+    });
+  };
+
+  const handleRebootRecovery = async () => {
+    const aUpper = (snapshot.androidSlot || "a").toUpperCase();
+    if (snapshot.mode === "fedora_os") {
+      await showAlert(
+        `Tablet is currently running Fedora 45 GNOME (${snapshot.serialPort}).\n\nHold Volume Down + Power for Fastboot (or switch to Android first) before booting Mi Recovery.`,
+        "Fedora OS Active",
+        "info"
+      );
+      return;
+    }
+    const ok = await showConfirm(
+      `Switch active slot to Android Slot ${aUpper} and reboot into Mi Recovery?\n\nOnce inside Mi Recovery, select Wipe Data -> Wipe All Data so HyperOS formats Android userdata cleanly after repartitioning.`,
+      `Boot Mi Recovery (Slot ${aUpper})`,
+      "warning",
+      "Boot Mi Recovery"
+    );
+    if (!ok) return;
+    await runAction(async () => {
+      const msgText = await invoke<string>("reboot_to_recovery");
+      pushLog("OK", msgText);
+      setRecoveryOpen(false);
+      await showAlert(msgText, "Mi Recovery Booting", "success");
+    });
+  };
+
+  const handleSetSlotOverride = async (slot: string | null) => {
+    await runAction(async () => {
+      await invoke("set_android_slot_override", { slot });
+      pushLog(
+        "INFO",
+        slot
+          ? `Android slot override set to Slot ${slot.toUpperCase()} (Linux -> Slot ${
+              slot === "a" ? "B" : "A"
+            }).`
+          : "Android slot detection set to Auto."
+      );
+      await pollDevice(true);
     });
   };
 
@@ -401,11 +493,13 @@ export function App() {
       if (typeof sel !== "string") return;
       targetDir = sel;
     }
+    const aSlot = (snapshot.androidSlot || "a").toLowerCase();
+    const aUpper = aSlot.toUpperCase();
     const ok = await showConfirm(
-      `Restore stock boot_a and dtbo_a from:\n${targetDir}\n\nMake sure the tablet is in Fastboot or ADB mode.`,
+      `Restore stock boot_${aSlot} and dtbo_${aSlot} (or matching backed-up slot image) from:\n${targetDir}\n\nMake sure the tablet is in Fastboot or ADB mode.`,
       "Confirm Stock Boot Restore",
       "warning",
-      "Restore Slot A"
+      `Restore Slot ${aUpper}`
     );
     if (!ok) return;
     await runAction(async () => {
@@ -451,7 +545,12 @@ export function App() {
     Boolean(assets.fedoraArchive || (assets.bootImg && assets.rootImg)),
     Boolean(backup || skipBackup),
     Boolean(skipRepart || probe?.hasLinux),
-    Boolean(accountReviewed && config.username && config.password && config.hostname),
+    Boolean(
+      accountReviewed &&
+        /^[a-z_][a-z0-9_-]{0,31}$/.test(config.username) &&
+        config.password &&
+        /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$/.test(config.hostname)
+    ),
     false,
   ];
 
@@ -513,6 +612,8 @@ export function App() {
                   skipBackup={skipBackup}
                   busy={busy}
                   hasInstallerBoot={Boolean(assets.installerBootImg)}
+                  androidSlot={snapshot.androidSlot}
+                  linuxSlot={snapshot.linuxSlot}
                   onToggleSkipBackup={setSkipBackup}
                   onProbe={handleProbe}
                   onRunBackup={handleBackup}
@@ -540,10 +641,13 @@ export function App() {
                 <StepAccount
                   config={config}
                   detectedTimezone={detectedTz}
+                  hasInstallerBoot={Boolean(assets.installerBootImg)}
+                  busy={busy}
                   onChange={(c) => {
                     setConfig(c);
                     setAccountReviewed(true);
                   }}
+                  onProvisionExisting={handleProvisionExisting}
                 />
               )}
               {step === 4 && (
@@ -572,7 +676,6 @@ export function App() {
               navigator.clipboard.writeText(
                 logs.map((l) => `[${l.timestamp}] [${l.level}] ${l.message}`).join("\n")
               );
-              pushLog("INFO", "Copied log output to clipboard.");
             }}
           />
 
@@ -581,13 +684,28 @@ export function App() {
             <div className="h-[2px] w-full bg-[#191D26] overflow-hidden">
               <div
                 style={{ width: `${progress.percent}%` }}
-                className="h-full bg-[#2F81F7] transition-all duration-150"
+                className={`h-full transition-all duration-150 ${
+                  progress.percent >= 100 ? "bg-[#2EA043]" : "bg-[#2F81F7]"
+                }`}
               />
             </div>
 
-            <div className="px-6 py-2.5 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0 text-xs tabular-nums">
-                <span className="text-[#9CA3AF] truncate">{progress.message}</span>
+            <div className="px-5 py-2 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 min-w-0 text-xs tabular-nums">
+                {progress.percent >= 100 && !progress.message.startsWith("Error:") && (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+                <span
+                  className={`truncate ${
+                    progress.message.startsWith("Error:")
+                      ? "text-[#FCA5A5]"
+                      : progress.percent >= 100
+                      ? "text-[#D1D5DB]"
+                      : "text-[#9CA3AF]"
+                  }`}
+                >
+                  {progress.message}
+                </span>
                 {progress.speedMbps !== null && progress.speedMbps > 0 && (
                   <span className="text-[11px] font-mono text-emerald-400 inline-flex items-center gap-1 shrink-0">
                     <Gauge className="w-3 h-3" />
@@ -600,7 +718,13 @@ export function App() {
                   </span>
                 )}
                 {progress.percent > 0 && (
-                  <span className="text-[11px] font-mono text-[#F3F4F6] font-medium shrink-0">
+                  <span
+                    className={`px-1.5 py-0.5 leading-none rounded text-[10.5px] font-mono font-medium shrink-0 ${
+                      progress.percent >= 100
+                        ? "bg-[#2EA043]/15 text-emerald-400"
+                        : "bg-[#2F81F7]/15 text-[#93C5FD]"
+                    }`}
+                  >
                     {Math.round(progress.percent)}%
                   </span>
                 )}
@@ -610,7 +734,7 @@ export function App() {
                 <button
                   onClick={() => navigateStep(step - 1)}
                   disabled={step === 0}
-                  className="px-3 py-1.5 rounded-lg bg-[#161922] hover:bg-[#1D212D] border border-[#222630] text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
+                  className="px-3 py-1 rounded-lg bg-[#161922] hover:bg-[#1D212D] border border-[#222630] text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Back
@@ -618,7 +742,7 @@ export function App() {
                 <button
                   onClick={() => navigateStep(step + 1)}
                   disabled={step === STEPS.length - 1}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
+                  className="px-3.5 py-1 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                 >
                   Continue
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -639,8 +763,10 @@ export function App() {
         onVerifyFileSha256={handleVerifySha256}
         onRamBootUboot={handleRamBootUboot}
         onRestoreBackup={handleRestoreBackup}
+        onRebootRecovery={handleRebootRecovery}
         onRemoveDualBoot={handleRemoveDualBoot}
         onInstallTools={handleInstallTools}
+        onSetSlotOverride={handleSetSlotOverride}
       />
 
       <GptTableModal

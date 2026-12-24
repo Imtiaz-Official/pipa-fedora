@@ -1,12 +1,16 @@
 use crate::models::DeviceSnapshot;
-use crate::partition::{assert_product_is_pipa, is_pipa_identifier};
+use crate::partition::{
+    assert_product_is_pipa, is_pipa_identifier, opposite_slot, resolve_slots_from_signals,
+};
 use crate::release::download_file;
 use crate::serial::{discover_serial_ports, PipaAgentClient};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use zip::ZipArchive;
 
@@ -24,12 +28,69 @@ fn parse_fastboot_bool(val: &str) -> Option<bool> {
     }
 }
 
-fn run_hidden(bin: &str, args: &[&str]) -> Result<Output, String> {
+fn run_hidden_timeout(bin: &str, args: &[&str], timeout: Duration) -> Result<Output, String> {
     let mut cmd = Command::new(bin);
-    cmd.args(args);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.output().map_err(|e| format!("Failed running {}: {}", bin, e))
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed running {}: {}", bin, e))?;
+
+    let mut stdout_handle = child.stdout.take();
+    let mut stderr_handle = child.stderr.take();
+    let t_out = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut out) = stdout_handle {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut err) = stderr_handle {
+            let _ = err.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = t_out.join().unwrap_or_default();
+                let stderr = t_err.join().unwrap_or_default();
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = t_out.join();
+                    let _ = t_err.join();
+                    return Err(format!("Command {} {:?} timed out after {:?}", bin, args, timeout));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = t_out.join();
+                let _ = t_err.join();
+                return Err(format!("Failed waiting on {}: {}", bin, e));
+            }
+        }
+    }
+}
+
+fn run_hidden(bin: &str, args: &[&str]) -> Result<Output, String> {
+    run_hidden_timeout(bin, args, Duration::from_secs(30))
 }
 
 fn find_in_path(name: &str) -> Option<String> {
@@ -83,6 +144,81 @@ pub struct ToolRunner {
     pub fastboot: Option<String>,
 }
 
+pub struct DevicePollCache {
+    pub fb_cache: HashMap<String, (String, String, Option<bool>)>,
+    pub adb_cache: HashMap<String, (Option<u8>, Option<String>, Instant)>,
+    pub serial_cache: Option<(String, bool, Instant)>,
+    pub driver_warn: Option<(String, Instant)>,
+}
+
+impl Default for DevicePollCache {
+    fn default() -> Self {
+        Self {
+            fb_cache: HashMap::new(),
+            adb_cache: HashMap::new(),
+            serial_cache: None,
+            driver_warn: None,
+        }
+    }
+}
+
+fn parse_adb_devices_l_output(text: &str) -> Vec<HashMap<String, String>> {
+    let mut devs = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('*')
+            || trimmed.eq_ignore_ascii_case("List of devices attached")
+        {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let mut m = HashMap::new();
+        m.insert("serial".into(), parts[0].into());
+        m.insert("state".into(), parts[1].into());
+        for tok in &parts[2..] {
+            if let Some((k, v)) = tok.split_once(':') {
+                m.insert(k.to_string(), v.to_string());
+            }
+        }
+        devs.push(m);
+    }
+    devs
+}
+
+/// Queries the local ADB server TCP socket (`127.0.0.1:5037`) directly (<1 ms),
+/// avoiding spawning `adb.exe` on every poll cycle.
+pub fn query_adb_server_tcp(service: &str, timeout_ms: u64) -> Option<String> {
+    let addr: SocketAddr = ([127, 0, 0, 1], 5037).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)).ok()?;
+    let io_to = Some(Duration::from_millis(timeout_ms));
+    let _ = stream.set_read_timeout(io_to);
+    let _ = stream.set_write_timeout(io_to);
+
+    let req = format!("{:04x}{}", service.len(), service);
+    stream.write_all(req.as_bytes()).ok()?;
+
+    let mut status = [0u8; 4];
+    stream.read_exact(&mut status).ok()?;
+    if &status != b"OKAY" {
+        return None;
+    }
+
+    let mut len_hex = [0u8; 4];
+    stream.read_exact(&mut len_hex).ok()?;
+    let len_str = std::str::from_utf8(&len_hex).ok()?;
+    let payload_len = usize::from_str_radix(len_str, 16).ok()?;
+    if payload_len > 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; payload_len];
+    stream.read_exact(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).to_string())
+}
+
 impl ToolRunner {
     pub fn new(work_dir: PathBuf) -> Self {
         let mut s = Self {
@@ -92,6 +228,22 @@ impl ToolRunner {
         };
         s.refresh_tools();
         s
+    }
+
+    pub fn with_cached_tools(
+        work_dir: PathBuf,
+        adb: Option<String>,
+        fastboot: Option<String>,
+    ) -> Self {
+        if adb.is_some() && fastboot.is_some() {
+            Self {
+                work_dir,
+                adb,
+                fastboot,
+            }
+        } else {
+            Self::new(work_dir)
+        }
     }
 
     pub fn refresh_tools(&mut self) -> (Option<String>, Option<String>) {
@@ -182,34 +334,17 @@ impl ToolRunner {
     }
 
     pub fn adb_devices_detailed(&self) -> Vec<HashMap<String, String>> {
+        if let Some(body) = query_adb_server_tcp("host:devices-l", 150) {
+            return parse_adb_devices_l_output(&body);
+        }
         let Some(adb) = &self.adb else {
             return Vec::new();
         };
-        let Ok(out) = run_hidden(adb, &["devices", "-l"]) else {
+        let Ok(out) = run_hidden_timeout(adb, &["devices", "-l"], Duration::from_secs(3)) else {
             return Vec::new();
         };
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let mut devs = Vec::new();
-        for line in stdout.lines().skip(1) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('*') {
-                continue;
-            }
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() < 2 {
-                continue;
-            }
-            let mut m = HashMap::new();
-            m.insert("serial".into(), parts[0].into());
-            m.insert("state".into(), parts[1].into());
-            for tok in &parts[2..] {
-                if let Some((k, v)) = tok.split_once(':') {
-                    m.insert(k.to_string(), v.to_string());
-                }
-            }
-            devs.push(m);
-        }
-        devs
+        parse_adb_devices_l_output(&stdout)
     }
 
     pub fn adb_devices(&self) -> Vec<String> {
@@ -220,26 +355,67 @@ impl ToolRunner {
             .collect()
     }
 
-    pub fn adb_battery_pct(&self) -> Option<u8> {
-        let adb = self.adb.as_ref()?;
-        let out = run_hidden(adb, &["shell", "dumpsys", "battery"]).ok()?;
+    /// Reads both `ro.boot.slot_suffix` and battery level in a single `adb shell` call.
+    pub fn adb_slot_and_battery(&self) -> (Option<String>, Option<u8>) {
+        let Some(adb) = self.adb.as_ref() else {
+            return (None, None);
+        };
+        let Ok(out) = run_hidden_timeout(
+            adb,
+            &["shell", "echo PIPA_SLOT=$(getprop ro.boot.slot_suffix); dumpsys battery"],
+            Duration::from_secs(4),
+        ) else {
+            return (None, None);
+        };
         let txt = String::from_utf8_lossy(&out.stdout);
+        let mut slot = None;
+        let mut battery = None;
         for line in txt.lines() {
             let t = line.trim();
-            if let Some(rest) = t.strip_prefix("level:") {
+            if let Some(rest) = t.strip_prefix("PIPA_SLOT=") {
+                let norm = rest.trim().trim_start_matches('_').to_ascii_lowercase();
+                if norm == "a" || norm == "b" {
+                    slot = Some(norm);
+                }
+            } else if let Some(rest) = t.strip_prefix("level:") {
                 if let Ok(v) = rest.trim().parse::<u8>() {
-                    return Some(v);
+                    battery = Some(v);
                 }
             }
         }
-        None
+        (slot, battery)
+    }
+
+    pub fn adb_battery_pct(&self) -> Option<u8> {
+        self.adb_slot_and_battery().1
+    }
+
+    pub fn adb_slot_suffix(&self) -> Option<String> {
+        let adb = self.adb.as_ref()?;
+        let out = run_hidden_timeout(
+            adb,
+            &["shell", "getprop", "ro.boot.slot_suffix"],
+            Duration::from_secs(3),
+        )
+        .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let raw = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_start_matches('_')
+            .to_ascii_lowercase();
+        match raw.as_str() {
+            "a" | "b" => Some(raw),
+            _ => None,
+        }
     }
 
     pub fn fastboot_devices(&self) -> Vec<String> {
         let Some(fb) = &self.fastboot else {
             return Vec::new();
         };
-        let Ok(out) = run_hidden(fb, &["devices"]) else {
+        let Ok(out) = run_hidden_timeout(fb, &["devices"], Duration::from_secs(2)) else {
             return Vec::new();
         };
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -257,7 +433,7 @@ impl ToolRunner {
         let Some(fb) = &self.fastboot else {
             return String::new();
         };
-        let Ok(out) = run_hidden(fb, &["getvar", var]) else {
+        let Ok(out) = run_hidden_timeout(fb, &["getvar", var], Duration::from_secs(3)) else {
             return String::new();
         };
         let combined = format!(
@@ -314,9 +490,26 @@ impl ToolRunner {
         fb_cache: &mut HashMap<String, (String, String, Option<bool>)>,
     ) -> DeviceSnapshot {
         self.refresh_tools();
+        let mut cache = DevicePollCache {
+            fb_cache: std::mem::take(fb_cache),
+            ..Default::default()
+        };
+        let snap = self.detect_snapshot_fast(&mut cache);
+        *fb_cache = cache.fb_cache;
+        snap
+    }
+
+    pub fn detect_snapshot_fast(&mut self, cache: &mut DevicePollCache) -> DeviceSnapshot {
+        if self.adb.is_none() || self.fastboot.is_none() {
+            self.refresh_tools();
+        }
+        let (def_android, def_linux, def_source) = resolve_slots_from_signals(None, None, None, None);
         let mut snap = DeviceSnapshot {
             mode: "none".into(),
             adb_state: "none".into(),
+            android_slot: def_android,
+            linux_slot: def_linux,
+            slot_source: def_source,
             adb_path: self.adb.clone(),
             fastboot_path: self.fastboot.clone(),
             headline: "No tablet detected".into(),
@@ -325,24 +518,48 @@ impl ToolRunner {
             ..Default::default()
         };
 
-        let ports = discover_serial_ports(false);
+        // Run serial registry check, Fastboot probe, and ADB TCP/CLI query in parallel.
+        let (ports, fb, adb_all) = std::thread::scope(|s| {
+            let h_ports = s.spawn(|| discover_serial_ports(false));
+            let h_fb = s.spawn(|| self.fastboot_devices());
+            let h_adb = s.spawn(|| self.adb_devices_detailed());
+            (
+                h_ports.join().unwrap_or_default(),
+                h_fb.join().unwrap_or_default(),
+                h_adb.join().unwrap_or_default(),
+            )
+        });
+
         if let Some(p) = ports.first() {
             snap.serial_port = p.clone();
         }
 
-        let fb = self.fastboot_devices();
-        let adb_all = self.adb_devices_detailed();
+        // Evict stale Fastboot / ADB / Serial entries immediately on disconnect so reconnections stay fresh.
+        cache.fb_cache.retain(|k, _| fb.contains(k));
+        if let Some((ref p, _, _)) = cache.serial_cache {
+            if !ports.iter().any(|cur| cur == p) {
+                cache.serial_cache = None;
+            }
+        }
+        let active_adb_serials: Vec<&str> = adb_all
+            .iter()
+            .filter(|d| d.get("state").map(|s| s == "device").unwrap_or(false))
+            .filter_map(|d| d.get("serial").map(|s| s.as_str()))
+            .collect();
+        cache
+            .adb_cache
+            .retain(|k, _| active_adb_serials.contains(&k.as_str()));
 
         if let Some(ser) = fb.first() {
             snap.fastboot_serial = ser.clone();
-            let (prod, slot, unlocked) = if let Some(cached) = fb_cache.get(ser) {
+            let (prod, slot, unlocked) = if let Some(cached) = cache.fb_cache.get(ser) {
                 cached.clone()
             } else {
                 let p = self.fastboot_getvar("product");
                 let s = self.fastboot_getvar("current-slot");
                 let u = parse_fastboot_bool(&self.fastboot_getvar("unlocked"));
                 if !p.is_empty() {
-                    fb_cache.insert(ser.clone(), (p.clone(), s.clone(), u));
+                    cache.fb_cache.insert(ser.clone(), (p.clone(), s.clone(), u));
                 }
                 (p, s, u)
             };
@@ -356,6 +573,16 @@ impl ToolRunner {
                 snap.hint = "Disconnect non-pipa devices before proceeding.".into();
             } else {
                 snap.mode = "fastboot".into();
+                let fb_slot_opt = if slot.trim().is_empty() {
+                    None
+                } else {
+                    Some(slot.as_str())
+                };
+                let (android_slot, linux_slot, slot_source) =
+                    resolve_slots_from_signals(None, None, fb_slot_opt, None);
+                snap.android_slot = android_slot;
+                snap.linux_slot = linux_slot;
+                snap.slot_source = slot_source;
                 let slot_txt = if slot.is_empty() {
                     String::new()
                 } else {
@@ -377,10 +604,30 @@ impl ToolRunner {
         }
 
         if !snap.serial_port.is_empty() {
-            snap.mode = "installer".into();
-            snap.headline = format!("Pipa Installer Active ({})", snap.serial_port);
-            snap.detail = "Zero-TWRP USB Gadget (VID_0525)".into();
-            snap.hint = "RAM-only installer running on Pad 6 — ready for probe, backup, repartition, or provision.".into();
+            let is_installer = match &cache.serial_cache {
+                Some((cached_port, ok, ts))
+                    if cached_port == &snap.serial_port
+                        && ts.elapsed() < Duration::from_secs(4) =>
+                {
+                    *ok
+                }
+                _ => {
+                    let ok = crate::serial::probe_installer_ping(&snap.serial_port);
+                    cache.serial_cache = Some((snap.serial_port.clone(), ok, Instant::now()));
+                    ok
+                }
+            };
+            if is_installer {
+                snap.mode = "installer".into();
+                snap.headline = format!("Pipa Installer Active ({})", snap.serial_port);
+                snap.detail = "Zero-TWRP USB Gadget (VID_0525)".into();
+                snap.hint = "RAM-only installer running on Pad 6 — ready for probe, backup, repartition, or provision.".into();
+            } else {
+                snap.mode = "fedora_os".into();
+                snap.headline = format!("Fedora Linux (USB Serial · {})", snap.serial_port);
+                snap.detail = "Booted Fedora USB Gadget (VID_0525)".into();
+                snap.hint = "Use 'Switch to Android' inside Fedora, or hold Vol Down + Power for Fastboot.".into();
+            }
             return snap;
         }
 
@@ -404,7 +651,20 @@ impl ToolRunner {
                     snap.hint = "Disconnect other Android devices so only Xiaomi Pad 6 is connected.".into();
                 } else {
                     snap.mode = "adb".into();
-                    snap.battery_pct = self.adb_battery_pct();
+                    let (bat, adb_slot_opt) = match cache.adb_cache.get(&ser) {
+                        Some((b, s, ts)) if ts.elapsed() < Duration::from_secs(15) => (*b, s.clone()),
+                        _ => {
+                            let (s, b) = self.adb_slot_and_battery();
+                            cache.adb_cache.insert(ser.clone(), (b, s.clone(), Instant::now()));
+                            (b, s)
+                        }
+                    };
+                    snap.battery_pct = bat;
+                    let (android_slot, linux_slot, slot_source) =
+                        resolve_slots_from_signals(adb_slot_opt.as_deref(), None, None, None);
+                    snap.android_slot = android_slot;
+                    snap.linux_slot = linux_slot;
+                    snap.slot_source = slot_source;
                     snap.headline = format!("Android ADB · Pad 6 ({})", ser);
                     let bat_str = snap
                         .battery_pct
@@ -432,7 +692,14 @@ impl ToolRunner {
             return snap;
         }
 
-        let drv = winreg_fastboot_driver_warning();
+        let drv = match &cache.driver_warn {
+            Some((msg, ts)) if ts.elapsed() < Duration::from_secs(3) => msg.clone(),
+            _ => {
+                let msg = winreg_fastboot_driver_warning();
+                cache.driver_warn = Some((msg.clone(), Instant::now()));
+                msg
+            }
+        };
         if !drv.is_empty() {
             snap.mode = "driver_issue".into();
             snap.driver_warning = drv.clone();
@@ -446,6 +713,15 @@ impl ToolRunner {
     pub fn reboot_adb_to_bootloader(&self) -> Result<(), String> {
         let adb = self.adb.as_ref().ok_or("adb not found")?;
         let out = run_hidden(adb, &["reboot", "bootloader"])?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(())
+    }
+
+    pub fn reboot_adb_to_recovery(&self) -> Result<(), String> {
+        let adb = self.adb.as_ref().ok_or("adb not found")?;
+        let out = run_hidden_timeout(adb, &["reboot", "recovery"], Duration::from_secs(15))?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
@@ -493,7 +769,7 @@ impl ToolRunner {
     pub fn fastboot_flash(&self, part: &str, img: &Path) -> Result<(), String> {
         let fb = self.fastboot.as_ref().ok_or("fastboot not found")?;
         let img_str = img.to_string_lossy().to_string();
-        let out = run_hidden(fb, &["flash", part, &img_str])?;
+        let out = run_hidden_timeout(fb, &["flash", part, &img_str], Duration::from_secs(600))?;
         if !out.status.success() {
             return Err(format!(
                 "fastboot flash {} failed: {}",
@@ -506,14 +782,49 @@ impl ToolRunner {
 
     pub fn fastboot_reboot(&self) -> Result<(), String> {
         let fb = self.fastboot.as_ref().ok_or("fastboot not found")?;
-        let _ = run_hidden(fb, &["reboot"])?;
+        let _ = run_hidden_timeout(fb, &["reboot"], Duration::from_secs(10))?;
+        std::thread::sleep(Duration::from_millis(600));
         Ok(())
     }
 
-    pub fn fastboot_boot_ram<F>(&self, boot_img: &Path, allow_erase_dtbo_b: bool, mut log: F) -> Result<(), String>
+    pub fn fastboot_reboot_recovery(&self) -> Result<(), String> {
+        let fb = self.fastboot.as_ref().ok_or("fastboot not found")?;
+        let out = run_hidden_timeout(fb, &["reboot", "recovery"], Duration::from_secs(15))?;
+        if !out.status.success() {
+            return Err(format!(
+                "fastboot reboot recovery failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        Ok(())
+    }
+
+    pub fn fastboot_boot_ram<F>(
+        &self,
+        boot_img: &Path,
+        target_slot: &str,
+        allow_erase_target_dtbo: bool,
+        mut log: F,
+    ) -> Result<(), String>
     where
         F: FnMut(&str, &str),
     {
+        let trimmed_target = target_slot
+            .trim()
+            .trim_start_matches('_')
+            .to_ascii_lowercase();
+        let target = if trimmed_target.is_empty() {
+            "b".to_string()
+        } else if trimmed_target == "a" || trimmed_target == "b" {
+            trimmed_target
+        } else {
+            return Err(format!(
+                "Invalid target slot '{}': expected 'a' or 'b'.",
+                target_slot
+            ));
+        };
+
         let fb = self.fastboot.as_ref().ok_or("fastboot not found")?;
         let slot = self.verify_pipa_fastboot()?;
         log(
@@ -523,19 +834,29 @@ impl ToolRunner {
                 if slot.is_empty() { "?" } else { &slot }
             ),
         );
-        if !slot.is_empty() && !slot.eq_ignore_ascii_case("b") {
+
+        let current_norm = slot.trim().trim_start_matches('_').to_ascii_lowercase();
+        let target_upper = target.to_ascii_uppercase();
+        let android_upper = opposite_slot(&target).to_ascii_uppercase();
+        if !current_norm.is_empty() && current_norm != target {
             log(
                 "INFO",
                 &format!(
-                    "Switching temporarily from Slot '{}' to Slot B for mainline RAM boot (Slot A Android untouched)...",
-                    slot
+                    "Switching temporarily from Slot '{}' to Slot {} for mainline RAM boot (Slot {} untouched)...",
+                    slot, target_upper, android_upper
                 ),
             );
-            self.fastboot_set_active("b")?;
+            self.fastboot_set_active(&target)?;
         }
 
         let img_str = boot_img.to_string_lossy().to_string();
-        log("INFO", &format!("Booting RAM-only {}...", boot_img.file_name().unwrap_or_default().to_string_lossy()));
+        log(
+            "INFO",
+            &format!(
+                "Booting RAM-only {}...",
+                boot_img.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        );
         let out = run_hidden(fb, &["boot", &img_str])?;
         if !out.status.success() {
             return Err(format!(
@@ -544,7 +865,8 @@ impl ToolRunner {
             ));
         }
 
-        if allow_erase_dtbo_b {
+        if allow_erase_target_dtbo {
+            let dtbo_part = format!("dtbo_{}", target);
             let t0 = Instant::now();
             while t0.elapsed() < Duration::from_secs(11) {
                 if !discover_serial_ports(false).is_empty() {
@@ -554,9 +876,15 @@ impl ToolRunner {
                     && !self.fastboot_devices().is_empty()
                     && !self.fastboot_getvar("product").is_empty()
                 {
-                    log("WARN", "Stock dtbo_b prevented mainline boot; clearing dtbo_b (Slot B only) & retrying...");
-                    self.fastboot_erase("dtbo_b")?;
-                    self.fastboot_set_active("b")?;
+                    log(
+                        "WARN",
+                        &format!(
+                            "Stock {} prevented mainline boot; clearing {} (Slot {} only) & retrying...",
+                            dtbo_part, dtbo_part, target_upper
+                        ),
+                    );
+                    self.fastboot_erase(&dtbo_part)?;
+                    self.fastboot_set_active(&target)?;
                     let out2 = run_hidden(fb, &["boot", &img_str])?;
                     if !out2.status.success() {
                         return Err(format!(

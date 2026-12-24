@@ -57,6 +57,17 @@ pub fn parse_probe_lines(lines: &[String]) -> ProbeInfo {
     let linux_dev = kv.get("LINUX_DEV").cloned().unwrap_or_default();
     let has_linux = !linux_dev.is_empty() || parts.iter().any(|p| p.name == "linux");
 
+    let dtbo_a_state = kv
+        .get("DTBO_A_STATE")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    let dtbo_b_state = kv
+        .get("DTBO_B_STATE")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+
     ProbeInfo {
         version: kv.get("VERSION").and_then(|s| s.parse().ok()).unwrap_or(1),
         disk: kv
@@ -85,8 +96,62 @@ pub fn parse_probe_lines(lines: &[String]) -> ProbeInfo {
         linux_dev,
         esp_dev: kv.get("ESP_DEV").cloned().unwrap_or_default(),
         has_linux,
+        dtbo_a_state,
+        dtbo_b_state,
         partitions: parts,
     }
+}
+
+fn normalize_slot(slot: Option<&str>) -> Option<String> {
+    let s = slot?.trim().trim_start_matches('_').to_ascii_lowercase();
+    match s.as_str() {
+        "a" | "b" => Some(s),
+        _ => None,
+    }
+}
+
+pub fn opposite_slot(slot: &str) -> String {
+    if slot.trim().trim_start_matches('_').eq_ignore_ascii_case("b") {
+        "a".into()
+    } else {
+        "b".into()
+    }
+}
+
+pub fn resolve_slots_from_signals(
+    adb_slot: Option<&str>,
+    probe: Option<&ProbeInfo>,
+    fb_slot: Option<&str>,
+    override_android_slot: Option<&str>,
+) -> (String, String, String) {
+    if let Some(s) = normalize_slot(override_android_slot) {
+        let opp = opposite_slot(&s);
+        return (s, opp, "manual".into());
+    }
+    if let Some(s) = normalize_slot(adb_slot) {
+        let opp = opposite_slot(&s);
+        return (s, opp, "adb".into());
+    }
+    if let Some(p) = probe {
+        if p.has_linux {
+            let a = p.dtbo_a_state.trim().to_ascii_lowercase();
+            let b = p.dtbo_b_state.trim().to_ascii_lowercase();
+            if a == "stock" && b == "empty" {
+                return ("a".into(), "b".into(), "probe".into());
+            }
+            if b == "stock" && a == "empty" {
+                return ("b".into(), "a".into(), "probe".into());
+            }
+        }
+    }
+    let has_linux = probe.map(|p| p.has_linux).unwrap_or(false);
+    if !has_linux {
+        if let Some(s) = normalize_slot(fb_slot) {
+            let opp = opposite_slot(&s);
+            return (s, opp, "fastboot".into());
+        }
+    }
+    ("a".into(), "b".into(), "default".into())
 }
 
 pub fn max_fedora_gib_for_probe(probe: &ProbeInfo, include_esp: bool) -> u64 {
@@ -484,5 +549,109 @@ mod tests {
         assert!(env.contains("PIPA_AUTOLOGIN=1"));
         assert!(env.contains("PIPA_TIMEZONE='Asia/Dhaka'"));
         assert!(env.contains("PIPA_PASSWORD='p@ss'\"'\"'w$rd'"));
+    }
+
+    #[test]
+    fn test_parse_probe_lines_dtbo_states() {
+        let probe_default = make_probe(236, 4096, false, false);
+        assert_eq!(probe_default.dtbo_a_state, "unknown");
+        assert_eq!(probe_default.dtbo_b_state, "unknown");
+
+        let lines = vec![
+            "BEGIN".into(),
+            "VERSION=2".into(),
+            "DISK=/dev/sda".into(),
+            "DISK_BYTES=253403070464".into(),
+            "SECTOR_BYTES=4096".into(),
+            "TOTAL_SECTORS=61865984".into(),
+            "LINUX_DEV=/dev/sda36".into(),
+            "DTBO_A_STATE=empty".into(),
+            "DTBO_B_STATE=stock".into(),
+            "END".into(),
+        ];
+        let probe = parse_probe_lines(&lines);
+        assert!(probe.has_linux);
+        assert_eq!(probe.dtbo_a_state, "empty");
+        assert_eq!(probe.dtbo_b_state, "stock");
+    }
+
+    #[test]
+    fn test_opposite_slot_and_resolve_slots() {
+        assert_eq!(opposite_slot("a"), "b");
+        assert_eq!(opposite_slot("A"), "b");
+        assert_eq!(opposite_slot("b"), "a");
+        assert_eq!(opposite_slot(" _B "), "a");
+
+        // Slot A Android via ADB and fastboot
+        assert_eq!(
+            resolve_slots_from_signals(Some("_a"), None, Some("b"), None),
+            ("a".into(), "b".into(), "adb".into())
+        );
+        assert_eq!(
+            resolve_slots_from_signals(None, None, Some("a"), None),
+            ("a".into(), "b".into(), "fastboot".into())
+        );
+
+        // Slot B Android via OTA (ADB reports _b, or fastboot reports b before Linux install)
+        assert_eq!(
+            resolve_slots_from_signals(Some("_b"), None, Some("a"), None),
+            ("b".into(), "a".into(), "adb".into())
+        );
+        assert_eq!(
+            resolve_slots_from_signals(None, None, Some("b"), None),
+            ("b".into(), "a".into(), "fastboot".into())
+        );
+
+        // Probe dtbo_b=stock / dtbo_a=empty when Linux is installed
+        let mut probe_b_android = make_probe(236, 4096, true, false);
+        probe_b_android.dtbo_a_state = "empty".into();
+        probe_b_android.dtbo_b_state = "stock".into();
+        assert_eq!(
+            resolve_slots_from_signals(None, Some(&probe_b_android), Some("a"), None),
+            ("b".into(), "a".into(), "probe".into())
+        );
+
+        // Probe dtbo_a=stock / dtbo_b=empty when Linux is installed
+        let mut probe_a_android = make_probe(236, 4096, true, false);
+        probe_a_android.dtbo_a_state = "stock".into();
+        probe_a_android.dtbo_b_state = "empty".into();
+        assert_eq!(
+            resolve_slots_from_signals(None, Some(&probe_a_android), Some("b"), None),
+            ("a".into(), "b".into(), "probe".into())
+        );
+
+        // Ambiguous DTBO states with has_linux=true ignores fastboot slot and falls back to default
+        let mut probe_ambiguous = make_probe(236, 4096, true, false);
+        probe_ambiguous.dtbo_a_state = "stock".into();
+        probe_ambiguous.dtbo_b_state = "stock".into();
+        assert_eq!(
+            resolve_slots_from_signals(None, Some(&probe_ambiguous), Some("b"), None),
+            ("a".into(), "b".into(), "default".into())
+        );
+
+        // Probe without has_linux=true does not use dtbo probe priority and falls through to fastboot
+        let mut probe_no_linux = make_probe(236, 4096, false, false);
+        probe_no_linux.dtbo_a_state = "empty".into();
+        probe_no_linux.dtbo_b_state = "stock".into();
+        assert_eq!(
+            resolve_slots_from_signals(None, Some(&probe_no_linux), Some("a"), None),
+            ("a".into(), "b".into(), "fastboot".into())
+        );
+
+        // Manual override beats all other signals; invalid override falls through
+        assert_eq!(
+            resolve_slots_from_signals(Some("_a"), Some(&probe_a_android), Some("a"), Some("_B")),
+            ("b".into(), "a".into(), "manual".into())
+        );
+        assert_eq!(
+            resolve_slots_from_signals(Some("_b"), None, None, Some("invalid")),
+            ("b".into(), "a".into(), "adb".into())
+        );
+
+        // Default fallback when no signals exist
+        assert_eq!(
+            resolve_slots_from_signals(None, None, None, None),
+            ("a".into(), "b".into(), "default".into())
+        );
     }
 }

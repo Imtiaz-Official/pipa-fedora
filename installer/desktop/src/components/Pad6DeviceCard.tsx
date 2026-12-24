@@ -7,15 +7,65 @@ interface Props {
 
 export function Pad6DeviceCard({ snapshot }: Props) {
   const isConnected =
-    snapshot.mode === "adb" || snapshot.mode === "fastboot" || snapshot.mode === "installer";
+    snapshot.mode === "adb" ||
+    snapshot.mode === "fastboot" ||
+    snapshot.mode === "installer" ||
+    snapshot.mode === "fedora_os";
   const hasWarning =
     snapshot.mode === "wrong_device" ||
     snapshot.mode === "driver_issue" ||
     snapshot.mode === "adb_unauth" ||
     snapshot.mode === "adb_offline";
 
-  const slotAHighlight = snapshot.mode === "adb" || snapshot.fastbootSlot.toLowerCase() === "a";
-  const slotBHighlight = snapshot.mode === "installer" || snapshot.fastbootSlot.toLowerCase() === "b";
+  const androidSlot = (snapshot.androidSlot || "a").toLowerCase();
+  const linuxSlot = (snapshot.linuxSlot || (androidSlot === "a" ? "b" : "a")).toLowerCase();
+  const fbSlot = snapshot.fastbootSlot.toLowerCase();
+
+  const activeSlot =
+    snapshot.mode === "fastboot" && (fbSlot === "a" || fbSlot === "b")
+      ? fbSlot
+      : snapshot.mode === "adb"
+      ? androidSlot
+      : snapshot.mode === "installer" || snapshot.mode === "fedora_os"
+      ? linuxSlot
+      : fbSlot === "a" || fbSlot === "b"
+      ? fbSlot
+      : null;
+
+  const slotAHighlight = activeSlot === "a";
+  const slotBHighlight = activeSlot === "b";
+
+  const slotMeta = (slot: "a" | "b") => {
+    const isAndroid = androidSlot === slot;
+    return isAndroid
+      ? {
+          isAndroid: true,
+          roleLabel: "Android",
+          osTitle: "HyperOS",
+          osSub: "Android",
+          bgHex: "#10B981",
+          bgActiveOpacity: 0.08,
+          accentHex: "#34D399",
+          barActiveOpacity: 0.55,
+          dotClass: "bg-emerald-400",
+          textClass: "text-emerald-400",
+        }
+      : {
+          isAndroid: false,
+          roleLabel: "Linux",
+          osTitle: "Fedora 45",
+          osSub: "GNOME",
+          bgHex: "#2F81F7",
+          bgActiveOpacity: 0.1,
+          accentHex: "#2F81F7",
+          barActiveOpacity: 0.7,
+          dotClass: "bg-[#2F81F7]",
+          textClass: "text-[#60A5FA]",
+        };
+  };
+
+  const slotAMeta = slotMeta("a");
+  const slotBMeta = slotMeta("b");
 
   const activeSerial = snapshot.adbSerial || snapshot.fastbootSerial || snapshot.serialPort || "—";
 
@@ -103,21 +153,21 @@ export function Pad6DeviceCard({ snapshot }: Props) {
               strokeWidth="0.75"
             />
 
-            {/* Slot A Half (HyperOS) */}
+            {/* Slot A Half (Dynamic OS) */}
             <rect
               x="16"
               y="16"
               width="93.5"
               height="104"
               rx="4"
-              fill="#10B981"
-              fillOpacity={slotAHighlight ? 0.08 : 0.015}
+              fill={slotAMeta.bgHex}
+              fillOpacity={slotAHighlight ? slotAMeta.bgActiveOpacity : 0.015}
             />
             <circle
               cx="25"
               cy="26.5"
               r="2.2"
-              fill={slotAHighlight ? "#34D399" : "#374151"}
+              fill={slotAHighlight ? slotAMeta.accentHex : "#374151"}
             />
             <text
               x="31.5"
@@ -135,8 +185,8 @@ export function Pad6DeviceCard({ snapshot }: Props) {
               width="42"
               height="2"
               rx="1"
-              fill={slotAHighlight ? "#34D399" : "#1F232C"}
-              fillOpacity={slotAHighlight ? 0.55 : 1}
+              fill={slotAHighlight ? slotAMeta.accentHex : "#1F232C"}
+              fillOpacity={slotAHighlight ? slotAMeta.barActiveOpacity : 1}
             />
             <rect x="23" y="67.5" width="26" height="2" rx="1" fill="#1F232C" />
             <text
@@ -147,7 +197,7 @@ export function Pad6DeviceCard({ snapshot }: Props) {
               fontWeight="600"
               fontFamily="system-ui, -apple-system, sans-serif"
             >
-              HyperOS
+              {slotAMeta.osTitle}
             </text>
             <text
               x="23"
@@ -156,27 +206,27 @@ export function Pad6DeviceCard({ snapshot }: Props) {
               fontSize="7.5"
               fontFamily="system-ui, -apple-system, sans-serif"
             >
-              Android
+              {slotAMeta.osSub}
             </text>
 
             {/* Center Dual-Boot Hairline Divider */}
             <line x1="110" y1="21" x2="110" y2="115" stroke="#1F232C" strokeWidth="1" />
 
-            {/* Slot B Half (Fedora 45) */}
+            {/* Slot B Half (Dynamic OS) */}
             <rect
               x="110.5"
               y="16"
               width="93.5"
               height="104"
               rx="4"
-              fill="#2F81F7"
-              fillOpacity={slotBHighlight ? 0.1 : 0.015}
+              fill={slotBMeta.bgHex}
+              fillOpacity={slotBHighlight ? slotBMeta.bgActiveOpacity : 0.015}
             />
             <circle
               cx="195"
               cy="26.5"
               r="2.2"
-              fill={slotBHighlight ? "#2F81F7" : "#374151"}
+              fill={slotBHighlight ? slotBMeta.accentHex : "#374151"}
             />
             <text
               x="188.5"
@@ -195,8 +245,8 @@ export function Pad6DeviceCard({ snapshot }: Props) {
               width="42"
               height="2"
               rx="1"
-              fill={slotBHighlight ? "#2F81F7" : "#1F232C"}
-              fillOpacity={slotBHighlight ? 0.7 : 1}
+              fill={slotBHighlight ? slotBMeta.accentHex : "#1F232C"}
+              fillOpacity={slotBHighlight ? slotBMeta.barActiveOpacity : 1}
             />
             <rect x="171" y="67.5" width="26" height="2" rx="1" fill="#1F232C" />
             <text
@@ -208,7 +258,7 @@ export function Pad6DeviceCard({ snapshot }: Props) {
               fontWeight="600"
               fontFamily="system-ui, -apple-system, sans-serif"
             >
-              Fedora 45
+              {slotBMeta.osTitle}
             </text>
             <text
               x="197"
@@ -218,7 +268,7 @@ export function Pad6DeviceCard({ snapshot }: Props) {
               fontSize="7.5"
               fontFamily="system-ui, -apple-system, sans-serif"
             >
-              GNOME
+              {slotBMeta.osSub}
             </text>
 
             {/* Bottom USB-C Port Recess & Plug Indicator */}
@@ -276,30 +326,63 @@ export function Pad6DeviceCard({ snapshot }: Props) {
             </div>
           </div>
 
-          {/* 3-Column Key-Value Spec Bar */}
-          <div className="bg-[#0D0F13] border border-[#1C2029] rounded-lg grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#1F232C]">
-            <div className="px-3 py-2">
-              <div className="text-[11px] text-[#6B7280]">Hardware</div>
-              <div className="text-xs font-mono font-medium text-[#F3F4F6] mt-0.5 truncate">
-                SM8250 · pipa
+          {/* 3-Column Key-Value Spec Bar + Dynamic Slot Telemetry Strip */}
+          <div className="bg-[#0D0F13] border border-[#1C2029] rounded-lg overflow-hidden">
+            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#1F232C]">
+              <div className="px-3 py-2">
+                <div className="text-[11px] text-[#6B7280]">Hardware</div>
+                <div className="text-xs font-mono font-medium text-[#F3F4F6] mt-0.5 truncate">
+                  SM8250 · pipa
+                </div>
+              </div>
+
+              <div className="px-3 py-2">
+                <div className="text-[11px] text-[#6B7280]">Transport</div>
+                <div
+                  className="text-xs font-mono font-medium text-[#F3F4F6] mt-0.5 truncate tabular-nums"
+                  title={activeSerial}
+                >
+                  {activeSerial}
+                </div>
+              </div>
+
+              <div className="px-3 py-2">
+                <div className="text-[11px] text-[#6B7280]">Battery</div>
+                <div className="text-xs font-mono font-medium text-[#F3F4F6] mt-0.5 tabular-nums">
+                  {snapshot.batteryPct !== null ? `${snapshot.batteryPct}%` : isConnected ? "OK" : "—"}
+                </div>
               </div>
             </div>
 
-            <div className="px-3 py-2">
-              <div className="text-[11px] text-[#6B7280]">Transport</div>
-              <div
-                className="text-xs font-mono font-medium text-[#F3F4F6] mt-0.5 truncate tabular-nums"
-                title={activeSerial}
-              >
-                {activeSerial}
+            <div className="border-t border-[#1F232C] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-3 font-mono">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      slotAHighlight ? slotAMeta.dotClass : "bg-[#374151]"
+                    }`}
+                  />
+                  <span className={slotAHighlight ? "text-[#F3F4F6] font-medium" : "text-[#9CA3AF]"}>
+                    Slot A
+                  </span>
+                  <span className={slotAMeta.textClass}>{slotAMeta.roleLabel}</span>
+                </span>
+                <span className="text-[#282E3B]">|</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      slotBHighlight ? slotBMeta.dotClass : "bg-[#374151]"
+                    }`}
+                  />
+                  <span className={slotBHighlight ? "text-[#F3F4F6] font-medium" : "text-[#9CA3AF]"}>
+                    Slot B
+                  </span>
+                  <span className={slotBMeta.textClass}>{slotBMeta.roleLabel}</span>
+                </span>
               </div>
-            </div>
-
-            <div className="px-3 py-2">
-              <div className="text-[11px] text-[#6B7280]">Battery</div>
-              <div className="text-xs font-mono font-medium text-[#F3F4F6] mt-0.5 tabular-nums">
-                {snapshot.batteryPct !== null ? `${snapshot.batteryPct}%` : isConnected ? "OK" : "—"}
-              </div>
+              <span className="text-[10.5px] font-mono text-[#6B7280]">
+                slot: {snapshot.slotSource || "default"}
+              </span>
             </div>
           </div>
 

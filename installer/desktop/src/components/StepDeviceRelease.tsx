@@ -56,21 +56,38 @@ export function StepDeviceRelease({
       warn: Boolean(snapshot.driverWarning),
       status: snapshot.fastbootSerial ? "Ready" : snapshot.driverWarning ? "No Driver" : "Offline",
       value: snapshot.fastbootSerial
-        ? `${snapshot.fastbootSerial} · Slot ${(snapshot.fastbootSlot || "?").toUpperCase()}${
-            snapshot.fastbootUnlocked !== null
-              ? ` · ${snapshot.fastbootUnlocked ? "Unlocked" : "Locked"}`
-              : ""
-          }`
+        ? (() => {
+            const fbSlot = snapshot.fastbootSlot.toLowerCase();
+            const slotText =
+              fbSlot === "a" || fbSlot === "b"
+                ? `Slot ${fbSlot.toUpperCase()} (${
+                    fbSlot === (snapshot.androidSlot || "a").toLowerCase() ? "Android" : "Linux"
+                  })`
+                : "Slot ?";
+            return `${snapshot.fastbootSerial} · ${slotText}${
+              snapshot.fastbootUnlocked !== null
+                ? ` · ${snapshot.fastbootUnlocked ? "Unlocked" : "Locked"}`
+                : ""
+            }`;
+          })()
         : snapshot.driverWarning || "Hold Vol Down + Power for Fastboot",
     },
     {
-      label: "Installer USB Serial",
+      label: snapshot.mode === "fedora_os" ? "Fedora USB Serial" : "Installer USB Serial",
       ok: Boolean(snapshot.serialPort),
       warn: false,
-      status: snapshot.serialPort ? "Active" : "Standby",
-      value: snapshot.serialPort
-        ? `${snapshot.serialPort} (USB Gadget VID_0525)`
-        : "Auto-boots RAM kernel during Probe & Flash",
+      status:
+        snapshot.mode === "fedora_os"
+          ? "Linux OS"
+          : snapshot.serialPort
+          ? "Active"
+          : "Standby",
+      value:
+        snapshot.mode === "fedora_os"
+          ? `${snapshot.serialPort} (Booted Fedora USB Gadget — not Installer)`
+          : snapshot.serialPort
+          ? `${snapshot.serialPort} (USB Gadget VID_0525)`
+          : "Auto-boots RAM kernel during Probe & Flash",
     },
     {
       label: "Platform Tools (ADB/FB)",
@@ -134,7 +151,7 @@ export function StepDeviceRelease({
           <button
             onClick={onInstallTools}
             disabled={busy}
-            className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+            className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
           >
             <Wrench className="w-3.5 h-3.5 text-[#9CA3AF]" />
             {toolsOk ? "Verify Tools" : "Install Tools"}
@@ -191,7 +208,7 @@ export function StepDeviceRelease({
           <button
             onClick={onAutoScan}
             disabled={busy}
-            className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+            className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5 text-[#9CA3AF]" />
             Auto-Scan PC
@@ -236,7 +253,7 @@ export function StepDeviceRelease({
             <button
               onClick={onBrowseZip}
               disabled={busy}
-              className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+              className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
             >
               <FileArchive className="w-3.5 h-3.5 text-[#9CA3AF]" />
               Browse .zip
@@ -244,7 +261,7 @@ export function StepDeviceRelease({
             <button
               onClick={onBrowseFolder}
               disabled={busy}
-              className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+              className="px-3 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
             >
               <FolderOpen className="w-3.5 h-3.5 text-[#9CA3AF]" />
               Browse Folder
@@ -258,7 +275,7 @@ export function StepDeviceRelease({
             <button
               onClick={onDownloadRelease}
               disabled={busy}
-              className="px-3.5 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer shrink-0"
+              className="px-3.5 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               Download Latest Release

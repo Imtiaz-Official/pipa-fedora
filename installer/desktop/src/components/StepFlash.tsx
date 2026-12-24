@@ -28,6 +28,10 @@ export function StepFlash({
   const [showPass, setShowPass] = useState(false);
   const hasFedora = Boolean(assets.fedoraArchive || (assets.bootImg && assets.rootImg));
   const hasBackup = Boolean(backup || skipBackup);
+  const aSlot = (snapshot.androidSlot || "a").toLowerCase();
+  const lSlot = (snapshot.linuxSlot || "b").toLowerCase();
+  const aUpper = aSlot.toUpperCase();
+  const lUpper = lSlot.toUpperCase();
 
   const checks = [
     {
@@ -68,9 +72,15 @@ export function StepFlash({
     <div className="space-y-4">
       <section className="bg-[#13161C] border border-[#222630] rounded-xl p-5 space-y-4">
         <div>
-          <h3 className="text-sm font-semibold text-[#F3F4F6]">Pre-Flight Verification</h3>
+          <h3 className="text-sm font-semibold text-[#F3F4F6]">
+            Pre-Flight Verification · Target Slot {lUpper}
+          </h3>
           <p className="text-xs text-[#9CA3AF] mt-0.5">
-            Flashes <code className="font-mono text-[#E5E7EB]">boot_b</code> + <code className="font-mono text-[#E5E7EB]">linux</code>, clears <code className="font-mono text-[#E5E7EB]">dtbo_b</code>, writes <code className="font-mono text-[#E5E7EB]">/etc/pipa-firstboot.env</code>, activates Slot B, and boots Fedora Linux. Android Slot A stays untouched.
+            Flashes <code className="font-mono text-[#E5E7EB]">boot_{lSlot}</code> +{" "}
+            <code className="font-mono text-[#E5E7EB]">linux</code>, clears{" "}
+            <code className="font-mono text-[#E5E7EB]">dtbo_{lSlot}</code>, writes{" "}
+            <code className="font-mono text-[#E5E7EB]">/etc/pipa-firstboot.env</code>, activates
+            Slot {lUpper}, and boots Fedora Linux. Android Slot {aUpper} stays untouched.
           </p>
         </div>
 
@@ -114,7 +124,7 @@ export function StepFlash({
             onClick={() => onFlash(true)}
             disabled={busy}
             title="Preview flash commands with zero device writes"
-            className="px-4 py-2 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-2 transition-colors disabled:opacity-45 cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             <Terminal className="w-3.5 h-3.5 text-[#9CA3AF]" />
             Dry Run
@@ -124,7 +134,7 @@ export function StepFlash({
             type="button"
             onClick={() => onFlash(false)}
             disabled={busy || !hasFedora}
-            className="px-4 py-2 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium inline-flex items-center gap-2 transition-colors disabled:opacity-40 cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium inline-flex items-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             Flash &amp; Boot Fedora Linux
@@ -148,7 +158,7 @@ export function StepFlash({
           type="button"
           onClick={onInstallApk}
           disabled={busy || snapshot.mode !== "adb"}
-          className="px-3.5 py-2 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-emerald-400 text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+          className="px-3.5 py-2 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-emerald-400 text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
         >
           Install APK via ADB
         </button>

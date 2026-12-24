@@ -8,21 +8,42 @@ ENV_FILE="/etc/pipa-firstboot.env"
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 
-TARGET_USER="user"
+TARGET_USER=""
 
 if [[ -n "${PIPA_USERNAME:-}" ]] && [[ "$PIPA_USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-    if [[ "$PIPA_USERNAME" != "user" ]] && id "user" >/dev/null 2>&1 && ! id "$PIPA_USERNAME" >/dev/null 2>&1; then
-        usermod -l "$PIPA_USERNAME" -d "/home/$PIPA_USERNAME" -m user
-        if getent group user >/dev/null 2>&1; then
-            groupmod -n "$PIPA_USERNAME" user || true
+    if id "$PIPA_USERNAME" >/dev/null 2>&1; then
+        TARGET_USER="$PIPA_USERNAME"
+    else
+        OLD_USER=""
+        if id "user" >/dev/null 2>&1; then
+            OLD_USER="user"
+        else
+            OLD_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1; exit }' /etc/passwd || true)"
+        fi
+        if [[ -n "$OLD_USER" ]]; then
+            usermod -l "$PIPA_USERNAME" -d "/home/$PIPA_USERNAME" -m "$OLD_USER"
+            if getent group "$OLD_USER" >/dev/null 2>&1 && ! getent group "$PIPA_USERNAME" >/dev/null 2>&1; then
+                groupmod -n "$PIPA_USERNAME" "$OLD_USER" || true
+            fi
+            for subf in /etc/subuid /etc/subgid; do
+                if [[ -f "$subf" ]]; then
+                    sed -i "s/^${OLD_USER}:/${PIPA_USERNAME}:/" "$subf" || true
+                fi
+            done
+        else
+            useradd -m -G wheel,audio,video "$PIPA_USERNAME"
         fi
         TARGET_USER="$PIPA_USERNAME"
-    elif id "$PIPA_USERNAME" >/dev/null 2>&1; then
-        TARGET_USER="$PIPA_USERNAME"
+    fi
+else
+    if id "user" >/dev/null 2>&1; then
+        TARGET_USER="user"
+    else
+        TARGET_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1; exit }' /etc/passwd || true)"
     fi
 fi
 
-if [[ -n "${PIPA_PASSWORD:-}" ]] && id "$TARGET_USER" >/dev/null 2>&1; then
+if [[ -n "${PIPA_PASSWORD:-}" ]] && [[ -n "$TARGET_USER" ]] && id "$TARGET_USER" >/dev/null 2>&1; then
     printf '%s:%s\n' "$TARGET_USER" "$PIPA_PASSWORD" | chpasswd
 fi
 
@@ -39,8 +60,9 @@ if [[ -n "${PIPA_TIMEZONE:-}" ]] && [[ -e "/usr/share/zoneinfo/$PIPA_TIMEZONE" ]
     ln -sf "/usr/share/zoneinfo/$PIPA_TIMEZONE" /etc/localtime
 fi
 
-if [[ "${PIPA_AUTOLOGIN:-0}" == "1" ]] && [[ -d /etc/gdm ]]; then
-    cat > /etc/gdm/custom.conf <<EOF
+if [[ -d /etc/gdm ]]; then
+    if [[ "${PIPA_AUTOLOGIN:-0}" == "1" ]] && [[ -n "$TARGET_USER" ]]; then
+        cat > /etc/gdm/custom.conf <<EOF
 [daemon]
 AutomaticLoginEnable=True
 AutomaticLogin=${TARGET_USER}
@@ -53,6 +75,9 @@ AutomaticLogin=${TARGET_USER}
 
 [debug]
 EOF
+    elif [[ -f /etc/gdm/custom.conf ]] && grep -q '^AutomaticLoginEnable=True' /etc/gdm/custom.conf; then
+        sed -i 's/^AutomaticLoginEnable=True/AutomaticLoginEnable=False/' /etc/gdm/custom.conf
+    fi
 fi
 
 if [[ -n "${PIPA_WIFI_SSID:-}" ]] && command -v nmcli >/dev/null 2>&1; then

@@ -30,31 +30,11 @@ pub fn discover_serial_ports(include_generic_usb: bool) -> Vec<String> {
     use winreg::RegKey;
 
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let mut gadget_ports: Vec<String> = Vec::new();
     let mut active_usbser: Vec<String> = Vec::new();
     let mut active_all: HashSet<String> = HashSet::new();
 
-    if let Ok(usb_key) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Enum\USB") {
-        for dev_id in usb_key.enum_keys().flatten() {
-            if !dev_id.to_ascii_uppercase().contains("VID_0525") {
-                continue;
-            }
-            if let Ok(vid_key) = usb_key.open_subkey(&dev_id) {
-                for inst_id in vid_key.enum_keys().flatten() {
-                    if let Ok(dp) = vid_key.open_subkey(format!(r"{}\Device Parameters", inst_id)) {
-                        if let Ok(port_name) = dp.get_value::<String, _>("PortName") {
-                            if port_name.to_ascii_uppercase().starts_with("COM")
-                                && !gadget_ports.contains(&port_name)
-                            {
-                                gadget_ports.push(port_name);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    // Fast path: check active serial endpoints first (~0.05 ms).
+    // When no usbser gadget/modem is active, avoid scanning HKLM\...\Enum\USB.
     if let Ok(sc) = hklm.open_subkey(r"HARDWARE\DEVICEMAP\SERIALCOMM") {
         for (dev_name, val) in sc.enum_values().flatten() {
             let port_val = val.to_string();
@@ -72,7 +52,33 @@ pub fn discover_serial_ports(include_generic_usb: bool) -> Vec<String> {
         }
     }
 
-    gadget_ports.retain(|p| active_all.contains(p));
+    if active_all.is_empty() || (!include_generic_usb && active_usbser.is_empty()) {
+        return Vec::new();
+    }
+
+    let mut gadget_ports: Vec<String> = Vec::new();
+    if let Ok(usb_key) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Enum\USB") {
+        for dev_id in usb_key.enum_keys().flatten() {
+            if !dev_id.to_ascii_uppercase().contains("VID_0525") {
+                continue;
+            }
+            if let Ok(vid_key) = usb_key.open_subkey(&dev_id) {
+                for inst_id in vid_key.enum_keys().flatten() {
+                    if let Ok(dp) = vid_key.open_subkey(format!(r"{}\Device Parameters", inst_id)) {
+                        if let Ok(port_name) = dp.get_value::<String, _>("PortName") {
+                            if port_name.to_ascii_uppercase().starts_with("COM")
+                                && active_all.contains(&port_name)
+                                && !gadget_ports.contains(&port_name)
+                            {
+                                gadget_ports.push(port_name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if include_generic_usb {
         for p in active_usbser {
             if !gadget_ports.contains(&p) {
@@ -142,6 +148,10 @@ unsafe impl Send for SerialPort {}
 #[cfg(windows)]
 impl SerialPort {
     pub fn open(port: &str) -> Result<Self, String> {
+        Self::open_with_timeouts(port, 250, 5000)
+    }
+
+    pub fn open_with_timeouts(port: &str, read_ms: u32, write_ms: u32) -> Result<Self, String> {
         use windows_sys::Win32::Foundation::{GetLastError, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
         use windows_sys::Win32::Devices::Communication::{
@@ -188,11 +198,11 @@ impl SerialPort {
             SetCommState(h, &dcb);
 
             let to = COMMTIMEOUTS {
-                ReadIntervalTimeout: 50,
+                ReadIntervalTimeout: 30,
                 ReadTotalTimeoutMultiplier: 0,
-                ReadTotalTimeoutConstant: 250,
+                ReadTotalTimeoutConstant: read_ms,
                 WriteTotalTimeoutMultiplier: 0,
-                WriteTotalTimeoutConstant: 5000,
+                WriteTotalTimeoutConstant: write_ms,
             };
             SetCommTimeouts(h, &to);
             SetupComm(h, 65536, 65536);
@@ -284,6 +294,10 @@ pub struct SerialPort {
 #[cfg(unix)]
 impl SerialPort {
     pub fn open(port: &str) -> Result<Self, String> {
+        Self::open_with_timeouts(port, 200, 5000)
+    }
+
+    pub fn open_with_timeouts(port: &str, _read_ms: u32, _write_ms: u32) -> Result<Self, String> {
         use std::ffi::CString;
         let cpath = CString::new(port).map_err(|e| e.to_string())?;
         let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK) };
@@ -418,6 +432,46 @@ pub(crate) fn validate_reclaim_token(confirm_token: &str) -> Result<(), String> 
         ));
     }
     Ok(())
+}
+
+/// Fast non-blocking probe (<200 ms) distinguishing the RAM-only `pipa-installer-boot.img`
+/// agent from booted Fedora Linux (`CONFIG_USB_G_SERIAL=y` sharing VID_0525).
+pub fn probe_installer_ping(port: &str) -> bool {
+    let Ok(mut ser) = SerialPort::open_with_timeouts(port, 120, 100) else {
+        return false;
+    };
+    ser.drain();
+    if ser.write_all(b"PING\n").is_err() {
+        return false;
+    }
+    if let Ok(line) = ser.read_line(Duration::from_millis(220)) {
+        return line.starts_with("OK PONG");
+    }
+    false
+}
+
+pub(crate) fn pack_flash_frame(data: &[u8]) -> Vec<u8> {
+    if !data.is_empty() && data.iter().all(|&b| b == 0) {
+        let len = data.len() as u32;
+        let inv = !len;
+        let mut frame = Vec::with_capacity(10);
+        frame.extend_from_slice(b"ZF");
+        frame.extend_from_slice(&len.to_be_bytes());
+        frame.extend_from_slice(&inv.to_be_bytes());
+        return frame;
+    }
+    let len = data.len() as u32;
+    let crc = if data.is_empty() {
+        0
+    } else {
+        crc32fast::hash(data)
+    };
+    let mut frame = Vec::with_capacity(10 + data.len());
+    frame.extend_from_slice(b"CK");
+    frame.extend_from_slice(&len.to_be_bytes());
+    frame.extend_from_slice(&crc.to_be_bytes());
+    frame.extend_from_slice(data);
+    frame
 }
 
 pub struct PipaAgentClient {
@@ -650,6 +704,88 @@ impl PipaAgentClient {
         Ok(reply)
     }
 
+    pub fn flash_linux<F>(&mut self, root_img: &Path, mut progress_cb: F) -> Result<String, String>
+    where
+        F: FnMut(u64, u64, f64),
+    {
+        use std::io::Read;
+
+        let total_bytes = std::fs::metadata(root_img)
+            .map_err(|e| format!("Failed reading {}: {}", root_img.display(), e))?
+            .len();
+        if total_bytes == 0 {
+            return Err("root.img is empty".into());
+        }
+
+        self.ser.drain();
+        self.ser
+            .write_all(format!("FLASH_LINUX {}\n", total_bytes).as_bytes())?;
+        let hdr = self.ser.read_line(Duration::from_secs(30))?;
+        if !hdr.starts_with("READY_FLASH") {
+            return Err(format!("Tablet refused FLASH_LINUX: {}", hdr));
+        }
+        let ready = self.ser.read_line(Duration::from_secs(30))?;
+        if ready != "READY" {
+            return Err(format!("pipa_io recv not ready: {}", ready));
+        }
+
+        let mut f = File::open(root_img).map_err(|e| e.to_string())?;
+        let mut buf = vec![0u8; 65536];
+        let mut sent = 0u64;
+        let t0 = Instant::now();
+
+        loop {
+            let mut got = 0usize;
+            while got < buf.len() {
+                let n = f.read(&mut buf[got..]).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                got += n;
+            }
+            if got == 0 {
+                break;
+            }
+
+            let frame = pack_flash_frame(&buf[..got]);
+            let mut ok_chunk = false;
+            for _ in 0..6 {
+                self.ser.write_all(&frame)?;
+                let ack = self.ser.read_exact(1, Duration::from_secs(30))?;
+                if ack[0] == b'N' {
+                    ok_chunk = true;
+                    break;
+                }
+                if ack[0] != b'R' {
+                    return Err(format!(
+                        "FLASH_LINUX aborted at {} bytes (ack={:?})",
+                        sent, ack[0] as char
+                    ));
+                }
+            }
+            if !ok_chunk {
+                return Err(format!("FLASH_LINUX exceeded retries at {} bytes", sent));
+            }
+            sent += got as u64;
+            let el = t0.elapsed().as_secs_f64().max(0.05);
+            let mbps = (sent as f64 / 1_048_576.0) / el;
+            progress_cb(sent, total_bytes, mbps);
+        }
+
+        let eof_frame = pack_flash_frame(&[]);
+        self.ser.write_all(&eof_frame)?;
+        let end_ack = self.ser.read_exact(1, Duration::from_secs(60))?;
+        if end_ack[0] != b'O' {
+            return Err(format!("FLASH_LINUX EOF failed (ack={:?})", end_ack[0] as char));
+        }
+
+        let reply = self.ser.read_line(Duration::from_secs(180))?;
+        if !reply.starts_with("OK FLASHED") {
+            return Err(format!("FLASH_LINUX verification/e2fsck failed: {}", reply));
+        }
+        Ok(reply)
+    }
+
     pub fn reboot(&mut self, mode: &str) -> Result<String, String> {
         self.ser.drain();
         self.ser
@@ -684,5 +820,31 @@ mod tests {
         assert!(validate_reclaim_token("").is_err());
         assert!(validate_reclaim_token("PIPA_WIPE_USERDATA").is_err());
         assert!(validate_reclaim_token("pipa_restore_stock").is_err());
+    }
+
+    #[test]
+    fn test_pack_flash_frame_zero_and_data() {
+        let zeros = vec![0u8; 65536];
+        let zf = pack_flash_frame(&zeros);
+        assert_eq!(&zf[0..2], b"ZF");
+        assert_eq!(zf.len(), 10);
+        assert_eq!(u32::from_be_bytes([zf[2], zf[3], zf[4], zf[5]]), 65536);
+        assert_eq!(u32::from_be_bytes([zf[6], zf[7], zf[8], zf[9]]), !65536u32);
+
+        let data = b"fedora_pipa_ext4";
+        let ck = pack_flash_frame(data);
+        assert_eq!(&ck[0..2], b"CK");
+        assert_eq!(ck.len(), 10 + data.len());
+        assert_eq!(u32::from_be_bytes([ck[2], ck[3], ck[4], ck[5]]), data.len() as u32);
+        assert_eq!(
+            u32::from_be_bytes([ck[6], ck[7], ck[8], ck[9]]),
+            crc32fast::hash(data)
+        );
+        assert_eq!(&ck[10..], data);
+
+        let eof = pack_flash_frame(&[]);
+        assert_eq!(&eof[0..2], b"CK");
+        assert_eq!(eof.len(), 10);
+        assert_eq!(u32::from_be_bytes([eof[2], eof[3], eof[4], eof[5]]), 0);
     }
 }

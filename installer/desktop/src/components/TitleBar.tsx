@@ -1,5 +1,4 @@
 import { DeviceSnapshot } from "../types";
-import { BrandLogo } from "./BrandLogo";
 
 interface Props {
   snapshot: DeviceSnapshot;
@@ -50,16 +49,21 @@ export function TitleBar({ snapshot }: Props) {
     },
   ];
 
+  const aSlot = snapshot.androidSlot.toUpperCase();
+  const lSlot = snapshot.linuxSlot.toUpperCase();
+
   return (
-    <header className="h-9 shrink-0 bg-[#0E1014] border-b border-[#1F232C] flex items-center justify-between px-4 select-none">
-      {/* Compact Brand & Product Identity */}
-      <div className="flex items-center gap-2">
-        <BrandLogo className="w-4 h-4 shrink-0" />
-        <span className="text-[12px] font-semibold tracking-tight text-[#E5E7EB]">
-          Xiaomi Pad 6
+    <header className="h-8 shrink-0 bg-[#0E1014] border-b border-[#1F232C] flex items-center justify-between px-4 select-none">
+      {/* Dynamic A/B Slot Summary (no duplicate icon/title) */}
+      <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+        <span className="flex items-center gap-1.5 text-[#9CA3AF]">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#1E6F4E]" />
+          Android <strong className="text-[#E5E7EB] font-semibold">Slot {aSlot}</strong>
         </span>
-        <span className="text-[11px] font-mono text-[#6B7280]">
-          pipa · v2.0
+        <span className="w-px h-3 bg-[#1F232C]" />
+        <span className="flex items-center gap-1.5 text-[#9CA3AF]">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#2F81F7]" />
+          Linux <strong className="text-[#E5E7EB] font-semibold">Slot {lSlot}</strong>
         </span>
       </div>
 

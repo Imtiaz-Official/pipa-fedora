@@ -40,6 +40,8 @@ pub struct ProbeInfo {
     pub linux_dev: String,
     pub esp_dev: String,
     pub has_linux: bool,
+    pub dtbo_a_state: String,
+    pub dtbo_b_state: String,
     pub partitions: Vec<PartitionEntry>,
 }
 
@@ -111,6 +113,9 @@ pub struct DeviceSnapshot {
     pub fastboot_product: String,
     pub fastboot_slot: String,
     pub fastboot_unlocked: Option<bool>,
+    pub android_slot: String,
+    pub linux_slot: String,
+    pub slot_source: String,
     pub serial_port: String,
     pub driver_warning: String,
     pub adb_path: Option<String>,

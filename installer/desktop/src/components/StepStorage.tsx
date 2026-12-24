@@ -1,5 +1,5 @@
-import { AlertTriangle, CheckCircle2, Lock, TableProperties } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, CheckCircle2, Lock, Minus, Plus, TableProperties, Unlock } from "lucide-react";
+import { useEffect, useState } from "react";
 import { ProbeInfo, RepartitionPlan } from "../types";
 import { StudioCheckbox } from "./StudioControls";
 
@@ -37,6 +37,24 @@ export function StepStorage({
   onInspectGpt,
 }: Props) {
   const [confirmText, setConfirmText] = useState("");
+  const clampedMax = Math.max(25, maxFedoraGib);
+  const clampedFedora = Math.min(fedoraGib, clampedMax);
+  const [sizeInput, setSizeInput] = useState(String(clampedFedora));
+
+  useEffect(() => {
+    setSizeInput(String(Math.min(fedoraGib, Math.max(25, maxFedoraGib))));
+  }, [fedoraGib, maxFedoraGib]);
+
+  const commitSizeInput = () => {
+    const parsed = Math.round(Number(sizeInput));
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setSizeInput(String(clampedFedora));
+      return;
+    }
+    const clamped = Math.max(24, Math.min(clampedMax, parsed));
+    onChangeFedoraGib(clamped);
+    setSizeInput(String(clamped));
+  };
 
   const previewTotal = 216.0;
   const espGib = includeEsp ? 0.125 : 0;
@@ -50,6 +68,17 @@ export function StepStorage({
   const androidPct = displayAndroid ? (displayAndroid / sumGib) * 100 : 100;
   const espPct = !skipRepart && includeEsp ? Math.max(1.5, (espGib / sumGib) * 100) : 0;
   const fedoraPct = Math.max(0, 100 - androidPct - espPct);
+  const sliderPct =
+    clampedMax > 24 ? Math.max(0, Math.min(100, ((clampedFedora - 24) / (clampedMax - 24)) * 100)) : 0;
+  const isCustomPreset = ![32, 48, 64, 96, 128].includes(clampedFedora);
+  const confirmReady = confirmText.trim() === "REPARTITION";
+  const repartGuardReason = !probe
+    ? "Probe tablet in Step 2 first"
+    : !hasBackup
+    ? "Run or confirm backup in Step 2 first"
+    : !confirmReady
+    ? "Type REPARTITION to unlock"
+    : "Execute UFS repartition";
 
   return (
     <div className="space-y-4">
@@ -145,9 +174,13 @@ export function StepStorage({
               <div
                 style={{ width: `${androidPct}%` }}
                 title={`Android userdata · ${displayAndroid?.toFixed(1)} GiB`}
-                className="bg-[#1E6F4E] text-white flex items-center justify-center transition-all duration-150 truncate px-2"
+                className="bg-[#1E6F4E] text-white flex items-center justify-center transition-all duration-150 truncate px-1.5"
               >
-                {androidPct > 14 ? `Android · ${displayAndroid?.toFixed(1)} GiB` : ""}
+                {androidPct > 15
+                  ? `Android · ${displayAndroid?.toFixed(1)} GiB`
+                  : androidPct > 6
+                  ? `${Math.round(displayAndroid ?? 0)}G`
+                  : ""}
               </div>
               {espPct > 0 && (
                 <div
@@ -159,9 +192,13 @@ export function StepStorage({
               <div
                 style={{ width: `${fedoraPct}%` }}
                 title={`Fedora Linux · ${displayFedora?.toFixed(1)} GiB`}
-                className="bg-[#2563EB] text-white flex items-center justify-center transition-all duration-150 truncate px-2"
+                className="bg-[#2563EB] text-white flex items-center justify-center transition-all duration-150 truncate px-1.5"
               >
-                {fedoraPct > 14 ? `Linux · ${displayFedora?.toFixed(1)} GiB` : ""}
+                {fedoraPct > 15
+                  ? `Linux · ${displayFedora?.toFixed(1)} GiB`
+                  : fedoraPct > 6
+                  ? `${Math.round(displayFedora ?? 0)}G`
+                  : ""}
               </div>
             </>
           )}
@@ -174,25 +211,86 @@ export function StepStorage({
             <input
               type="range"
               min={24}
-              max={Math.max(25, maxFedoraGib)}
-              value={Math.min(fedoraGib, Math.max(25, maxFedoraGib))}
+              max={clampedMax}
+              value={clampedFedora}
               disabled={skipRepart}
               onChange={(e) => onChangeFedoraGib(Number(e.target.value))}
-              className="pipa-range flex-1 disabled:opacity-40"
+              style={{
+                background: skipRepart
+                  ? "#1F232C"
+                  : `linear-gradient(to right, #2f81f7 ${sliderPct}%, #252a35 ${sliderPct}%)`,
+              }}
+              className="pipa-range flex-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             />
-            <span className="px-2.5 py-1 rounded-lg bg-[#0D0F13] border border-[#262B36] text-[#F3F4F6] font-mono text-xs font-medium shrink-0 tabular-nums">
-              {Math.min(fedoraGib, Math.max(25, maxFedoraGib))} GiB
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-[11px] text-[#6B7280] select-none hidden sm:inline">Size:</span>
+              <div
+                className={`inline-flex items-center rounded-lg border transition-all focus-within:border-[#2F81F7] focus-within:ring-1 focus-within:ring-[#2F81F7]/40 overflow-hidden ${
+                  isCustomPreset && !skipRepart
+                    ? "bg-[#2F81F7]/10 border-[#2F81F7]/50"
+                    : "bg-[#090C11] border-[#343C4D] hover:border-[#4B5563]"
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={skipRepart || clampedFedora <= 24}
+                  onClick={() => onChangeFedoraGib(Math.max(24, clampedFedora - 1))}
+                  title="Decrease by 1 GiB"
+                  aria-label="Decrease Linux size by 1 GiB"
+                  className="px-1.5 py-1 text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#191D26] transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={3}
+                  title={`Type any custom Linux size in GiB (24–${clampedMax})`}
+                  aria-label="Custom Linux Partition Size in GiB"
+                  disabled={skipRepart}
+                  value={sizeInput}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/[^0-9]/g, "");
+                    setSizeInput(digits);
+                    const n = Number(digits);
+                    if (digits && n >= 24 && n <= clampedMax) {
+                      onChangeFedoraGib(n);
+                    }
+                  }}
+                  onBlur={commitSizeInput}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      commitSizeInput();
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  className="w-10 bg-transparent text-center font-mono text-xs font-semibold text-[#F3F4F6] focus:outline-none tabular-nums cursor-text py-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                />
+                <button
+                  type="button"
+                  disabled={skipRepart || clampedFedora >= clampedMax}
+                  onClick={() => onChangeFedoraGib(Math.min(clampedMax, clampedFedora + 1))}
+                  title="Increase by 1 GiB"
+                  aria-label="Increase Linux size by 1 GiB"
+                  className="px-1.5 py-1 text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#191D26] transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+              <span className="text-xs font-mono text-[#9CA3AF] select-none">GiB</span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              {[48, 64, 96, 128].map((sz) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[32, 48, 64, 96, 128].map((sz) => (
                 <button
                   key={sz}
                   disabled={skipRepart || sz > maxFedoraGib}
                   onClick={() => onChangeFedoraGib(sz)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono border transition-colors cursor-pointer disabled:opacity-40 ${
+                  className={`px-2.5 py-1 rounded-lg text-xs font-mono border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     fedoraGib === sz && !skipRepart
                       ? "bg-[#2F81F7]/15 border-[#2F81F7]/60 text-[#F3F4F6] font-medium"
                       : "bg-[#191D26] hover:bg-[#212632] border-[#282E3B] text-[#E5E7EB]"
@@ -201,6 +299,11 @@ export function StepStorage({
                   {sz}G
                 </button>
               ))}
+              {!skipRepart && clampedFedora < 32 && (
+                <span className="text-[11px] text-amber-400/90 ml-1.5">
+                  Tight for GNOME + apps (48G+ recommended)
+                </span>
+              )}
             </div>
             <StudioCheckbox
               checked={includeEsp}
@@ -286,25 +389,46 @@ export function StepStorage({
               Back up personal data and complete the Step 2 PC backup before executing.
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-xs text-[#9CA3AF] flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-[#F87171]" />
-              Type <span className="font-mono text-[#FCA5A5] font-semibold">REPARTITION</span>:
-            </span>
-            <input
-              type="text"
-              value={confirmText}
-              onChange={(e) => setConfirmText(e.target.value)}
-              placeholder="REPARTITION"
-              className="w-40 rounded-lg px-3 py-1.5 text-xs font-mono bg-[#0D0F13] border border-[#4A1D24] text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none focus:border-[#EF4444]"
-            />
-            <button
-              disabled={busy || confirmText.trim() !== "REPARTITION" || !probe || !hasBackup}
-              onClick={() => onExecuteRepartition(confirmText)}
-              className="px-4 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#DC2626] text-white text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer"
-            >
-              Execute Repartition
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs text-[#9CA3AF] flex items-center gap-1.5">
+                {confirmReady ? (
+                  <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[#F87171]" />
+                )}
+                Type <span className="font-mono text-[#FCA5A5] font-semibold">REPARTITION</span>:
+              </span>
+              <input
+                type="text"
+                value={confirmText}
+                onChange={(e) => setConfirmText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !busy && confirmReady && probe && hasBackup) {
+                    onExecuteRepartition(confirmText);
+                  }
+                }}
+                placeholder="Enter REPARTITION"
+                className={`w-40 rounded-lg px-3 py-1.5 text-xs font-mono bg-[#0D0F13] border text-[#F3F4F6] placeholder:text-[#4B5563] focus:outline-none transition-colors ${
+                  confirmReady
+                    ? "border-[#2EA043] ring-1 ring-[#2EA043]/30"
+                    : "border-[#4A1D24] focus:border-[#EF4444]"
+                }`}
+              />
+              <button
+                disabled={busy || !confirmReady || !probe || !hasBackup}
+                title={repartGuardReason}
+                onClick={() => onExecuteRepartition(confirmText)}
+                className="px-4 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#DC2626] border border-[#EF4444]/40 text-white text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                Execute Repartition
+              </button>
+            </div>
+            {(!probe || !hasBackup) && (
+              <span className="text-[11px] text-[#FCA5A5]/75">
+                {!probe ? "Requires Step 2 Probe" : "Requires Step 2 Backup"}
+              </span>
+            )}
           </div>
         </section>
       )}
