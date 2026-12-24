@@ -190,19 +190,51 @@ function formatWatts(watts) {
     return `${sign}${Math.abs(watts).toFixed(1)} W`;
 }
 
-function createPillSectionItem(titleText, options, onSelect) {
-    const item = new PopupMenu.PopupBaseMenuItem({
-        reactive: false,
-        can_focus: false,
-        style_class: 'pipa-section-item',
+function createPillButton(labelText, iconName, onClick) {
+    const btn = new St.Button({
+        style_class: 'pipa-pill-btn',
+        can_focus: true,
+        toggle_mode: false,
+        x_expand: true,
     });
 
+    if (iconName) {
+        const box = new St.BoxLayout({
+            style_class: 'pipa-pill-btn-box',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        box.add_child(new St.Icon({
+            icon_name: iconName,
+            icon_size: 14,
+        }));
+        const lbl = new St.Label({
+            text: labelText,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        box.add_child(lbl);
+        btn._labelActor = lbl;
+        btn.set_child(box);
+    } else {
+        const lbl = new St.Label({
+            text: labelText,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        btn._labelActor = lbl;
+        btn.set_child(lbl);
+    }
+
+    btn.connect('clicked', onClick);
+    return btn;
+}
+
+function createPillSection(titleText, options, onSelect) {
     const container = new St.BoxLayout({
         orientation: Clutter.Orientation.VERTICAL,
         x_expand: true,
         style_class: 'pipa-section-box',
     });
-    item.add_child(container);
 
     const title = new St.Label({
         text: titleText,
@@ -219,42 +251,12 @@ function createPillSectionItem(titleText, options, onSelect) {
 
     const buttons = new Map();
     for (const opt of options) {
-        const btn = new St.Button({
-            style_class: 'pipa-pill-btn',
-            can_focus: true,
-            toggle_mode: false,
-            x_expand: true,
-        });
-
-        if (opt.icon) {
-            const box = new St.BoxLayout({
-                style_class: 'pipa-pill-btn-box',
-                x_align: Clutter.ActorAlign.CENTER,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            box.add_child(new St.Icon({
-                icon_name: opt.icon,
-                icon_size: 14,
-            }));
-            box.add_child(new St.Label({
-                text: opt.label,
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-            btn.set_child(box);
-        } else {
-            btn.set_child(new St.Label({
-                text: opt.label,
-                x_align: Clutter.ActorAlign.CENTER,
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-        }
-
-        btn.connect('clicked', () => onSelect(opt));
+        const btn = createPillButton(opt.label, opt.icon || null, () => onSelect(opt));
         row.add_child(btn);
         buttons.set(opt.id, btn);
     }
 
-    return { item, buttons };
+    return { container, buttons };
 }
 
 const PipaControlsToggle = GObject.registerClass(
@@ -263,7 +265,7 @@ class PipaControlsToggle extends QuickMenuToggle {
         const _ = ext.gettext.bind(ext);
 
         super._init({
-            title: _('Pipa Controls'),
+            title: _('Pad 6'),
             iconName: 'tablet-symbolic',
             menuEnabled: true,
             toggleMode: false,
@@ -302,78 +304,92 @@ class PipaControlsToggle extends QuickMenuToggle {
     _buildMenu() {
         const _ = this._;
 
+        const wrapperItem = new PopupMenu.PopupBaseMenuItem({
+            reactive: false,
+            can_focus: false,
+            style_class: 'pipa-menu-wrapper',
+        });
+
+        const scrollView = new St.ScrollView({
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            style_class: 'pipa-menu-scroll',
+            x_expand: true,
+        });
+
+        const menuBox = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            style_class: 'pipa-menu-box',
+        });
+        scrollView.set_child(menuBox);
+        wrapperItem.add_child(scrollView);
+        this.menu.addMenuItem(wrapperItem);
+
         // 1. Refresh Rate section
-        const refreshSection = createPillSectionItem(
+        const refreshSection = createPillSection(
             _('Refresh Rate'),
-            REFRESH_OPTIONS.map(o => ({ ...o, label: o.id === 'auto' ? _('Auto') : `${o.hz} Hz` })),
+            REFRESH_OPTIONS.map(o => ({ ...o, label: o.id === 'auto' ? _('Auto') : `${o.hz}` })),
             opt => this._onRefreshOptionSelected(opt)
         );
         this._refreshButtons = refreshSection.buttons;
-        this.menu.addMenuItem(refreshSection.item);
-
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menuBox.add_child(refreshSection.container);
 
         // 2. Power Profile section
-        const profileSection = createPillSectionItem(
+        const profileSection = createPillSection(
             _('Power Profile'),
             PROFILE_OPTIONS.map(o => ({ ...o, label: _(o.label) })),
             opt => this._setPowerProfile(opt.id)
         );
         this._profileButtons = profileSection.buttons;
-        this.menu.addMenuItem(profileSection.item);
+        menuBox.add_child(profileSection.container);
 
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-        // 3. Battery Care section
-        this._telemetryItem = new PopupMenu.PopupBaseMenuItem({
-            reactive: false,
-            can_focus: false,
-            style_class: 'pipa-telemetry-item',
-        });
-        this._telemetryLabel = new St.Label({
-            text: _('Battery: reading…'),
-            style_class: 'pipa-telemetry-label',
+        // 3. Charge & Input compact 2x2 toggles
+        const toggleBox = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
+            style_class: 'pipa-section-box',
         });
-        this._telemetryItem.add_child(this._telemetryLabel);
-        this.menu.addMenuItem(this._telemetryItem);
+        toggleBox.add_child(new St.Label({
+            text: _('Charge & Input'),
+            style_class: 'pipa-section-title',
+            x_align: Clutter.ActorAlign.START,
+        }));
 
-        this._limitSwitch = new PopupMenu.PopupSwitchMenuItem(_('80% Charge Limit'), false);
-        this._limitSwitch.connect('toggled', (_item, state) => {
+        const chargeRow = new St.BoxLayout({
+            x_expand: true,
+            style_class: 'pipa-pill-row',
+        });
+        this._limitBtn = createPillButton('80% Limit', 'battery-level-80-symbolic', () => {
+            if (!this._syncingUi && !this._chargeBusy)
+                this._onLimitToggled(!this._limitBtn.checked);
+        });
+        this._bypassBtn = createPillButton(_('USB Bypass'), 'ac-adapter-symbolic', () => {
+            if (!this._syncingUi && !this._chargeBusy)
+                this._onBypassToggled(!this._bypassBtn.checked);
+        });
+        chargeRow.add_child(this._limitBtn);
+        chargeRow.add_child(this._bypassBtn);
+        toggleBox.add_child(chargeRow);
+
+        const inputRow = new St.BoxLayout({
+            x_expand: true,
+            style_class: 'pipa-pill-row',
+        });
+        this._oskBtn = createPillButton(_('Keyboard'), 'input-keyboard-symbolic', () => {
             if (!this._syncingUi)
-                this._onLimitToggled(state);
+                this._a11ySettings.set_boolean(A11Y_OSK_KEY, !this._oskBtn.checked);
         });
-        this.menu.addMenuItem(this._limitSwitch);
-
-        this._bypassSwitch = new PopupMenu.PopupSwitchMenuItem(_('USB Bypass (Wall Power)'), false);
-        this._bypassSwitch.connect('toggled', (_item, state) => {
+        this._touchpadBtn = createPillButton(_('Touchpad'), 'input-touchpad-symbolic', () => {
             if (!this._syncingUi)
-                this._onBypassToggled(state);
+                this._touchpadSettings.set_string(TOUCHPAD_EVENTS_KEY, this._touchpadBtn.checked ? 'disabled' : 'enabled');
         });
-        this.menu.addMenuItem(this._bypassSwitch);
+        inputRow.add_child(this._oskBtn);
+        inputRow.add_child(this._touchpadBtn);
+        toggleBox.add_child(inputRow);
 
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-        // 4. Tablet & Input Tweaks section
-        this._oskSwitch = new PopupMenu.PopupSwitchMenuItem(
-            _('On-Screen Keyboard'),
-            this._a11ySettings.get_boolean(A11Y_OSK_KEY)
-        );
-        this._oskSwitch.connect('toggled', (_item, state) => {
-            if (!this._syncingUi)
-                this._a11ySettings.set_boolean(A11Y_OSK_KEY, state);
-        });
-        this.menu.addMenuItem(this._oskSwitch);
-
-        this._touchpadSwitch = new PopupMenu.PopupSwitchMenuItem(
-            _('Touchpad'),
-            this._touchpadSettings.get_string(TOUCHPAD_EVENTS_KEY) !== 'disabled'
-        );
-        this._touchpadSwitch.connect('toggled', (_item, state) => {
-            if (!this._syncingUi)
-                this._touchpadSettings.set_string(TOUCHPAD_EVENTS_KEY, state ? 'enabled' : 'disabled');
-        });
-        this.menu.addMenuItem(this._touchpadSwitch);
+        this._syncInputSwitches();
+        menuBox.add_child(toggleBox);
     }
 
     _connectSignals() {
@@ -479,12 +495,13 @@ class PipaControlsToggle extends QuickMenuToggle {
     }
 
     _syncInputSwitches() {
+        if (!this._oskBtn || !this._touchpadBtn)
+            return;
         this._syncingUi = true;
         try {
-            this._oskSwitch.setToggleState(this._a11ySettings.get_boolean(A11Y_OSK_KEY));
-            this._touchpadSwitch.setToggleState(
-                this._touchpadSettings.get_string(TOUCHPAD_EVENTS_KEY) !== 'disabled'
-            );
+            this._oskBtn.checked = this._a11ySettings.get_boolean(A11Y_OSK_KEY);
+            this._touchpadBtn.checked =
+                this._touchpadSettings.get_string(TOUCHPAD_EVENTS_KEY) !== 'disabled';
         } finally {
             this._syncingUi = false;
         }
@@ -492,7 +509,8 @@ class PipaControlsToggle extends QuickMenuToggle {
 
     _syncChargeLabels() {
         const limitPct = this._settings.get_int('charge-limit-pct');
-        this._limitSwitch.label.text = `${limitPct}% ${this._('Charge Limit')}`;
+        if (this._limitBtn?._labelActor)
+            this._limitBtn._labelActor.text = `${limitPct}% ${this._('Limit')}`;
     }
 
     _resetPollTimer() {
@@ -751,13 +769,10 @@ class PipaControlsToggle extends QuickMenuToggle {
                 selected = mode === opt.id;
 
             btn.checked = selected;
-            if (opt.id === 'auto') {
-                const lbl = btn.get_child();
-                if (lbl) {
-                    lbl.text = mode === 'auto' && currentRounded
-                        ? `${this._('Auto')} (${currentRounded})`
-                        : this._('Auto');
-                }
+            if (opt.id === 'auto' && btn._labelActor) {
+                btn._labelActor.text = mode === 'auto' && currentRounded
+                    ? `${this._('Auto')} (${currentRounded})`
+                    : this._('Auto');
             }
         }
     }
@@ -847,12 +862,12 @@ class PipaControlsToggle extends QuickMenuToggle {
         const wattStr = t.bypassEnabled
             ? this._('Wall Bypass')
             : `${formatWatts(t.watts)}${voltStr ? ` (${voltStr})` : ''}`;
-        this._telemetryLabel.text = `${this._('Battery')}: ${pctStr} · ${t.status} · ${wattStr}`;
+        this.menu.setHeader('tablet-symbolic', _('Pipa Controls'), `${pctStr} · ${t.status} · ${wattStr}`);
 
         this._syncingUi = true;
         try {
-            this._limitSwitch.setToggleState(t.limitEnabled);
-            this._bypassSwitch.setToggleState(t.bypassEnabled);
+            this._limitBtn.checked = t.limitEnabled;
+            this._bypassBtn.checked = t.bypassEnabled;
         } finally {
             this._syncingUi = false;
         }
@@ -868,8 +883,8 @@ class PipaControlsToggle extends QuickMenuToggle {
             return;
 
         this._chargeBusy = true;
-        this._limitSwitch.reactive = false;
-        this._bypassSwitch.reactive = false;
+        this._limitBtn.reactive = false;
+        this._bypassBtn.reactive = false;
         try {
             await runSubprocess(['pkexec', PIPA_CHARGE_CTL, ...args], this._cancellable);
         } catch (err) {
@@ -878,8 +893,8 @@ class PipaControlsToggle extends QuickMenuToggle {
         } finally {
             this._chargeBusy = false;
             if (!this._destroyed) {
-                this._limitSwitch.reactive = true;
-                this._bypassSwitch.reactive = true;
+                this._limitBtn.reactive = true;
+                this._bypassBtn.reactive = true;
                 this._refreshTelemetry();
             }
         }
@@ -899,7 +914,7 @@ class PipaControlsToggle extends QuickMenuToggle {
         const mode = this._settings.get_string('refresh-mode');
         const hzRounded = this._currentHz !== null ? Math.round(this._currentHz) : null;
         const hzPart = hzRounded
-            ? (mode === 'auto' ? `Auto ${hzRounded} Hz` : `${hzRounded} Hz`)
+            ? (mode === 'auto' ? `Auto ${hzRounded}` : `${hzRounded} Hz`)
             : null;
 
         const parts = [];
@@ -911,8 +926,6 @@ class PipaControlsToggle extends QuickMenuToggle {
 
         if (t.bypassEnabled)
             parts.push(this._('Bypass'));
-        else if (t.voltageV > 0)
-            parts.push(formatWatts(t.watts));
 
         this.subtitle = parts.join(' · ');
     }

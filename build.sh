@@ -242,6 +242,9 @@ make_image() {
     if [[ -f "$image_mnt/usr/local/bin/pipa-setup-software-stack" ]]; then
         chmod +x "$image_mnt/usr/local/bin/pipa-setup-software-stack"
     fi
+    if [[ -f "$image_mnt/usr/local/bin/pipa-sensor-sync" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-sensor-sync"
+    fi
 
     # Seed writable sensor registry directory for hexagonrpcd/SLPI accelerometer & ALS discovery
     if [[ -d "$image_mnt/usr/share/qcom/sm8250/Xiaomi/pipa/sensors" ]]; then
