@@ -129,8 +129,9 @@ make_image() {
     echo '### Calculating root image size'
     size=$(du -BM -s --exclude=$mkosi_rootfs/boot $mkosi_rootfs | cut -dM -f1)
     echo "### Root Image size: $size MiB"
-    # Keep root.img compact (<4 GiB where possible; first-boot expands via growfs/resize2fs)
-    size=$(($size + ($size / 16) + 256))
+    # Keep extra free space in root.img so kernel-install/dracut can build initrds inside the loop mount
+    # (Studio/CLI stream >=4 GiB root.img safely over 64-bit USB serial CAPS=FLASH64).
+    size=$(($size + ($size / 8) + 512))
     echo "### Root Padded size: $size MiB"
     truncate -s ${size}M "$image_dir/$image_name/root.img"
 

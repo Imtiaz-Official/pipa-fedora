@@ -53,17 +53,22 @@ KERNEL_FINAL="${WORK}/kernel-dtb"
 if [ -n "$KERNEL_BIN" ]; then
     cp "$KERNEL_BIN" "$KERNEL_FINAL"
 elif [ -n "$RPM_DIR" ]; then
-    K_RPM="$(ls -1 "${RPM_DIR}"/kernel-pipa-core-*.rpm 2>/dev/null | head -n 1)"
-    if [ -z "$K_RPM" ]; then
-        echo "ERROR: kernel-pipa-core-*.rpm not found in ${RPM_DIR}" >&2
+    K_RPMS=("${RPM_DIR}"/kernel-pipa-core-*.rpm "${RPM_DIR}"/kernel-pipa-modules-*.rpm)
+    mkdir -p "${WORK}/krpm"
+    extracted=0
+    for krpm in "${K_RPMS[@]}"; do
+        [ -f "$krpm" ] || continue
+        (cd "${WORK}/krpm" && rpm2cpio "$krpm" | cpio -idmu --quiet)
+        extracted=$((extracted + 1))
+    done
+    if [ "$extracted" -eq 0 ]; then
+        echo "ERROR: kernel-pipa-*.rpm not found in ${RPM_DIR}" >&2
         exit 1
     fi
-    mkdir -p "${WORK}/krpm"
-    (cd "${WORK}/krpm" && rpm2cpio "$K_RPM" | cpio -idmu --quiet)
-    VMLINUZ="$(find "${WORK}/krpm/lib/modules" -name vmlinuz | head -n 1)"
-    DTB="$(find "${WORK}/krpm/lib/modules" -name sm8250-xiaomi-pipa.dtb | head -n 1)"
+    VMLINUZ="$(find "${WORK}/krpm" -name vmlinuz | head -n 1)"
+    DTB="$(find "${WORK}/krpm" -name "sm8250-xiaomi-pipa.dtb" | head -n 1)"
     if [ -z "$VMLINUZ" ] || [ -z "$DTB" ]; then
-        echo "ERROR: vmlinuz or sm8250-xiaomi-pipa.dtb not found inside $K_RPM" >&2
+        echo "ERROR: vmlinuz or sm8250-xiaomi-pipa.dtb not found inside kernel-pipa RPMs in ${RPM_DIR}" >&2
         exit 1
     fi
     cat "$VMLINUZ" "$DTB" > "$KERNEL_FINAL"
