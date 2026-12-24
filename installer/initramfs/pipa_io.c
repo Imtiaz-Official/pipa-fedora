@@ -239,6 +239,146 @@ static int cmd_stream(const char *tty, const char *header) {
     }
 }
 
+static int read_exact_tty(int fd, uint8_t *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(fd, &rfds);
+        struct timeval tv;
+        tv.tv_sec = 30;
+        tv.tv_usec = 0;
+        int sel = select(fd + 1, &rfds, NULL, NULL, &tv);
+        if (sel < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (sel == 0) {
+            return -2;
+        }
+        ssize_t n = read(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int cmd_recv(const char *tty, const char *out_path, const char *total_str) {
+    uint64_t expected_total = total_str ? strtoull(total_str, NULL, 10) : 0;
+    int tty_fd = open_raw_tty(tty);
+    if (tty_fd < 0) {
+        perror("open tty");
+        return 1;
+    }
+    int out_fd = open(out_path, O_WRONLY | O_CREAT, 0644);
+    if (out_fd < 0) {
+        perror("open out");
+        close(tty_fd);
+        return 1;
+    }
+
+    static uint8_t buf[65536];
+    static uint8_t zeros[65536];
+    memset(zeros, 0, sizeof(zeros));
+
+    if (write_all(tty_fd, (const uint8_t *)"READY\n", 6) != 0) {
+        close(out_fd);
+        close(tty_fd);
+        return 1;
+    }
+
+    uint64_t written_total = 0;
+    for (;;) {
+        uint8_t hdr[10];
+        if (read_exact_tty(tty_fd, hdr, sizeof(hdr)) != 0) {
+            close(out_fd);
+            close(tty_fd);
+            return 1;
+        }
+        uint32_t len = ((uint32_t)hdr[2] << 24) | ((uint32_t)hdr[3] << 16) |
+                       ((uint32_t)hdr[4] << 8) | (uint32_t)hdr[5];
+        uint32_t tag = ((uint32_t)hdr[6] << 24) | ((uint32_t)hdr[7] << 16) |
+                       ((uint32_t)hdr[8] << 8) | (uint32_t)hdr[9];
+
+        if (hdr[0] == 'Z' && hdr[1] == 'F' && tag == (~len)) {
+            uint64_t rem = len;
+            while (rem > 0) {
+                size_t step = rem > sizeof(zeros) ? sizeof(zeros) : (size_t)rem;
+                if (write_all(out_fd, zeros, step) != 0) {
+                    const uint8_t fail = 'A';
+                    (void)write_all(tty_fd, &fail, 1);
+                    close(out_fd);
+                    close(tty_fd);
+                    return 1;
+                }
+                rem -= step;
+            }
+            written_total += len;
+            const uint8_t next = 'N';
+            if (write_all(tty_fd, &next, 1) != 0) {
+                close(out_fd);
+                close(tty_fd);
+                return 1;
+            }
+            continue;
+        }
+
+        if (hdr[0] != 'C' || hdr[1] != 'K' || len > sizeof(buf)) {
+            const uint8_t retry = 'R';
+            (void)write_all(tty_fd, &retry, 1);
+            continue;
+        }
+        if (len == 0) {
+            fsync(out_fd);
+            close(out_fd);
+            if (expected_total > 0 && written_total != expected_total) {
+                const uint8_t fail = 'A';
+                (void)write_all(tty_fd, &fail, 1);
+                tcdrain(tty_fd);
+                close(tty_fd);
+                return 2;
+            }
+            const uint8_t done = 'O';
+            (void)write_all(tty_fd, &done, 1);
+            tcdrain(tty_fd);
+            close(tty_fd);
+            return 0;
+        }
+        if (read_exact_tty(tty_fd, buf, len) != 0) {
+            close(out_fd);
+            close(tty_fd);
+            return 1;
+        }
+        if (crc32_ieee(buf, len) != tag) {
+            const uint8_t retry = 'R';
+            if (write_all(tty_fd, &retry, 1) != 0) {
+                close(out_fd);
+                close(tty_fd);
+                return 1;
+            }
+            continue;
+        }
+        if (write_all(out_fd, buf, len) != 0) {
+            const uint8_t fail = 'A';
+            (void)write_all(tty_fd, &fail, 1);
+            close(out_fd);
+            close(tty_fd);
+            return 1;
+        }
+        written_total += len;
+        const uint8_t next = 'N';
+        if (write_all(tty_fd, &next, 1) != 0) {
+            close(out_fd);
+            close(tty_fd);
+            return 1;
+        }
+    }
+}
+
 static int cmd_reboot(const char *mode) {
     sync();
     usleep(250000);
@@ -256,7 +396,7 @@ static int cmd_reboot(const char *mode) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: pipa_io <raw|getline|stream|reboot> [arg]\n");
+        fprintf(stderr, "Usage: pipa_io <raw|getline|stream|recv|reboot> [arg]\n");
         return 1;
     }
     if (strcmp(argv[1], "raw") == 0 && argc >= 3) {
@@ -267,6 +407,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "stream") == 0 && argc >= 3) {
         return cmd_stream(argv[2], argc >= 4 ? argv[3] : NULL);
+    }
+    if (strcmp(argv[1], "recv") == 0 && argc >= 5) {
+        return cmd_recv(argv[2], argv[3], argv[4]);
     }
     if (strcmp(argv[1], "reboot") == 0) {
         return cmd_reboot(argc >= 3 ? argv[2] : "system");

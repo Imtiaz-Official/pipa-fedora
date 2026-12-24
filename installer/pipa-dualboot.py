@@ -1157,6 +1157,58 @@ class PipaAgentClient:
             raise RuntimeError(f"First-boot provisioning failed: {reply}")
         return reply
 
+    def flash_linux(
+        self,
+        root_img: Path,
+        progress_cb: Optional[Callable[[int, int, float], None]] = None,
+    ) -> str:
+        total_bytes = root_img.stat().st_size
+        self.ser.drain()
+        self.ser.write_all(f"FLASH_LINUX {total_bytes}\n".encode("ascii"))
+        hdr = self.ser.read_line(timeout=30.0)
+        if not hdr.startswith("READY_FLASH"):
+            raise RuntimeError(f"Tablet refused FLASH_LINUX: {hdr}")
+        ready = self.ser.read_line(timeout=30.0)
+        if ready != "READY":
+            raise RuntimeError(f"pipa_io recv not ready: {ready}")
+
+        t0 = time.monotonic()
+        sent = 0
+        chunk_sz = 65536
+        zeros = b"\x00" * chunk_sz
+        with open(root_img, "rb") as f:
+            while True:
+                data = f.read(chunk_sz)
+                if not data:
+                    break
+                if len(data) == chunk_sz and data == zeros:
+                    frame = b"ZF" + struct.pack(">II", chunk_sz, (~chunk_sz) & 0xFFFFFFFF)
+                else:
+                    crc = zlib.crc32(data) & 0xFFFFFFFF
+                    frame = b"CK" + struct.pack(">II", len(data), crc) + data
+                for attempt in range(6):
+                    self.ser.write_all(frame)
+                    ack = self.ser.read_exact(1, timeout=30.0)
+                    if ack == b"N":
+                        break
+                    if ack == b"R" and attempt < 5:
+                        continue
+                    raise RuntimeError(f"FLASH_LINUX chunk write aborted at {sent} bytes (ack={ack!r})")
+                sent += len(data)
+                if progress_cb:
+                    el = max(0.05, time.monotonic() - t0)
+                    progress_cb(sent, total_bytes, (sent / 1_048_576.0) / el)
+
+        eof_frame = b"CK" + struct.pack(">II", 0, 0)
+        self.ser.write_all(eof_frame)
+        end_ack = self.ser.read_exact(1, timeout=60.0)
+        if end_ack != b"O":
+            raise RuntimeError(f"FLASH_LINUX EOF ack failed: {end_ack!r}")
+        reply = self.ser.read_line(timeout=180.0)
+        if not reply.startswith("OK FLASHED"):
+            raise RuntimeError(f"FLASH_LINUX verification/e2fsck failed: {reply}")
+        return reply
+
     def reboot(self, mode: str = "bootloader") -> str:
         self.ser.drain()
         self.ser.write_all(f"REBOOT {mode}\n".encode("ascii"))
@@ -1883,14 +1935,25 @@ class DualBootOrchestrator:
         self.progress(25, f"Flashing {boot_target}...")
         self.tools.fastboot_flash(boot_target, boot_img)
 
-        self.progress(45, "Flashing linux (root.img — may take 2-4 min)...")
-        self.tools.fastboot_flash("linux", root_img)
-
-        self.progress(72, f"Erasing {dtbo_target}...")
+        self.progress(35, f"Erasing {dtbo_target}...")
         self.tools.fastboot_erase(dtbo_target)
 
-        if assets.installer_boot_img and assets.installer_boot_img.is_file():
-            self.progress(80, "Booting installer RAM image to write Fedora account & Wi-Fi...")
+        root_bytes = root_img.stat().st_size
+        fastboot_safe_limit = 4_000_000_000  # Xiaomi Pad 6 ABL wraps >=4 GiB sparse writes
+        need_ram_flash = root_bytes >= fastboot_safe_limit
+
+        if need_ram_flash:
+            if not (assets.installer_boot_img and assets.installer_boot_img.is_file()):
+                raise RuntimeError(
+                    f"root.img is {root_bytes / (1024**3):.2f} GiB (>= 4 GiB Xiaomi Fastboot wraparound limit) "
+                    "and pipa-installer-boot.img is missing; cannot safely flash via fastboot."
+                )
+            self.log(
+                "INFO",
+                f"root.img is {root_bytes / (1024**3):.2f} GiB (>= 4 GiB ABL limit); "
+                "using 64-bit RAM installer USB stream + e2fsck...",
+            )
+            self.progress(45, "Booting 64-bit RAM installer to flash linux safely...")
             self.tools.fastboot_boot_ram(
                 assets.installer_boot_img,
                 target_slot=linux_slot,
@@ -1898,13 +1961,45 @@ class DualBootOrchestrator:
             )
             port = self.tools.wait_for_agent(timeout=45)
             with PipaAgentClient(port, self.log) as cli:
-                res = cli.provision(env_text)
-                self.log("OK", f"Provisioned /etc/pipa-firstboot.env ({res})")
+                pong = cli.ping()
+                if "CAPS=FLASH64" not in pong:
+                    raise RuntimeError(
+                        "Loaded pipa-installer-boot.img lacks 64-bit FLASH64 support required for >= 4 GiB root.img. "
+                        "Download the latest PipaDualBoot-Installer.zip release."
+                    )
+                res = cli.flash_linux(
+                    root_img,
+                    progress_cb=lambda d, t, m: self.progress(
+                        48 + int((d / max(t, 1)) * 40),
+                        f"Streaming linux 64-bit ({d / (1024**2):.0f}/{t / (1024**2):.0f} MiB @ {m:.1f} MB/s)...",
+                    ),
+                )
+                self.log("OK", f"Flashed & verified linux ({res})")
+                prov = cli.provision(env_text)
+                self.log("OK", f"Provisioned /etc/pipa-firstboot.env ({prov})")
                 cli.reboot("bootloader")
             self.progress(92, f"Returning to Fastboot to activate Slot {linux_slot.upper()}...")
             self.tools.wait_for_fastboot(timeout=45)
         else:
-            self.log("WARN", "pipa-installer-boot.img absent; skipping first-boot pre-provisioning (default login: user / 147147).")
+            self.progress(45, "Flashing linux (root.img — may take 2-4 min)...")
+            self.tools.fastboot_flash("linux", root_img)
+
+            if assets.installer_boot_img and assets.installer_boot_img.is_file():
+                self.progress(80, "Booting installer RAM image to write Fedora account & Wi-Fi...")
+                self.tools.fastboot_boot_ram(
+                    assets.installer_boot_img,
+                    target_slot=linux_slot,
+                    allow_erase_target_dtbo=False,
+                )
+                port = self.tools.wait_for_agent(timeout=45)
+                with PipaAgentClient(port, self.log) as cli:
+                    res = cli.provision(env_text)
+                    self.log("OK", f"Provisioned /etc/pipa-firstboot.env ({res})")
+                    cli.reboot("bootloader")
+                self.progress(92, f"Returning to Fastboot to activate Slot {linux_slot.upper()}...")
+                self.tools.wait_for_fastboot(timeout=45)
+            else:
+                self.log("WARN", "pipa-installer-boot.img absent; skipping first-boot pre-provisioning (default login: user / 147147).")
 
         self.progress(96, f"Activating Slot {linux_slot.upper()} & booting Fedora 45 GNOME...")
         self.tools.fastboot_set_active(linux_slot)

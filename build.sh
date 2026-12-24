@@ -129,7 +129,8 @@ make_image() {
     echo '### Calculating root image size'
     size=$(du -BM -s --exclude=$mkosi_rootfs/boot $mkosi_rootfs | cut -dM -f1)
     echo "### Root Image size: $size MiB"
-    size=$(($size + ($size / 8) + 512))
+    # Keep root.img compact (<4 GiB where possible; first-boot expands via growfs/resize2fs)
+    size=$(($size + ($size / 16) + 256))
     echo "### Root Padded size: $size MiB"
     truncate -s ${size}M "$image_dir/$image_name/root.img"
 
