@@ -1,0 +1,12 @@
+[Unit]
+Description=Pipa Fedora GitHub OTA Update
+Documentation=https://github.com/Imtiaz-Official/pipa-fedora
+After=network-online.target systemd-resolved.service
+Wants=network-online.target
+RequiresMountsFor=/boot /var/lib
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pipa-ota-update apply --quiet-offline
+Nice=10
+IOSchedulingClass=idle

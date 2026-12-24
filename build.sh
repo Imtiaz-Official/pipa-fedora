@@ -189,6 +189,7 @@ make_image() {
     arch-chroot $image_mnt systemctl enable pipa-firstboot.service || true
     arch-chroot $image_mnt systemctl enable pipa-charge.service || true
     arch-chroot $image_mnt systemctl enable pipa-uclampd.service || true
+    arch-chroot $image_mnt systemctl enable pipa-ota-update.timer || true
     echo "### Setting default systemd target"
     if [ -f mkosi.conf ]; then
         sed -i "s/^Release=.*/Release=${fedora_ver}/" mkosi.conf
@@ -248,6 +249,9 @@ make_image() {
     fi
     if [[ -f "$image_mnt/usr/local/bin/pipa-uclampd" ]]; then
         chmod +x "$image_mnt/usr/local/bin/pipa-uclampd"
+    fi
+    if [[ -f "$image_mnt/usr/local/bin/pipa-ota-update" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-ota-update"
     fi
 
     # Seed writable sensor registry directory for hexagonrpcd/SLPI accelerometer & ALS discovery

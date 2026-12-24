@@ -1,0 +1,286 @@
+name: Sync Pipa OTA RPMs
+run-name: "OTA RPMs Sync (${{ github.event_name }})"
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: "Rebuild kernel + libcamera RPMs even if SHAs match ota-latest"
+        required: false
+        default: false
+        type: boolean
+  repository_dispatch:
+    types: [pipa-packages-updated]
+  schedule:
+    # Poll pipa-fedora-packages every 2 hours; exits in ~5s if nothing changed
+    - cron: "0 */2 * * *"
+
+concurrency:
+  group: ota-latest-publish
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      fedora_version: ${{ steps.c.outputs.fedora_version }}
+      pkg_sha: ${{ steps.c.outputs.pkg_sha }}
+      libcamera_sha: ${{ steps.c.outputs.libcamera_sha }}
+      builder_sha: ${{ steps.c.outputs.builder_sha }}
+      should_build_rpms: ${{ steps.c.outputs.should_build_rpms }}
+      should_build_libcamera: ${{ steps.c.outputs.should_build_libcamera }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Compare pipa-fedora-packages HEAD against ota-latest manifest
+        id: c
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_ALL: ${{ inputs.force_all || 'false' }}
+        run: |
+          set -euo pipefail
+          fver="$(awk -F= '/^Release=/{print $2; exit}' mkosi.conf | tr -d '[:space:]')"
+          fver="${fver:-45}"
+          pkg_sha="$(git ls-remote https://github.com/Imtiaz-Official/pipa-fedora-packages.git refs/heads/main | awk '{print substr($1,1,12)}')"
+          libcam_sha="$(gh api "repos/Imtiaz-Official/pipa-fedora-packages/commits?path=libcamera&per_page=1" --jq '.[0].sha // ""' 2>/dev/null | cut -c1-12 || true)"
+          builder_sha="${GITHUB_SHA::12}"
+
+          mkdir -p prev
+          gh release download ota-latest -p "ota-manifest.json" -D prev 2>/dev/null || true
+
+          prev_pkg=""
+          prev_libcam=""
+          has_rpms="false"
+          has_libcam="false"
+          if [ -s prev/ota-manifest.json ]; then
+            read -r prev_pkg prev_libcam has_rpms has_libcam < <(python3 - prev/ota-manifest.json <<'PY'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          rpms = m.get("rpms") or []
+          hr = "true" if any(r.get("name") == "kernel-pipa-core" for r in rpms) else "false"
+          hl = "true" if any(r.get("name") == "libcamera" for r in rpms) else "false"
+          print(m.get("pkg_sha") or "none", m.get("libcamera_sha") or "none", hr, hl)
+          PY
+            )
+            [ "$prev_pkg" = "none" ] && prev_pkg=""
+            [ "$prev_libcam" = "none" ] && prev_libcam=""
+          fi
+
+          build_rpms="false"
+          build_libcam="false"
+          if [ "$FORCE_ALL" = "true" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            build_rpms="true"
+            if [ "$FORCE_ALL" = "true" ] || [ "$has_libcam" != "true" ] || [ "$libcam_sha" != "$prev_libcam" ]; then
+              build_libcam="true"
+            fi
+          elif [ "$has_rpms" != "true" ] || [ "$pkg_sha" != "$prev_pkg" ]; then
+            build_rpms="true"
+            if [ "$has_libcam" != "true" ] || [ "$libcam_sha" != "$prev_libcam" ]; then
+              build_libcam="true"
+            fi
+          fi
+
+          {
+            echo "fedora_version=${fver}"
+            echo "pkg_sha=${pkg_sha}"
+            echo "libcamera_sha=${libcam_sha}"
+            echo "builder_sha=${builder_sha}"
+            echo "should_build_rpms=${build_rpms}"
+            echo "should_build_libcamera=${build_libcam}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Pipa OTA RPM Check"
+            echo "- \`pkg_sha\`: \`${pkg_sha}\` (previous: \`${prev_pkg:-none}\`)"
+            echo "- \`libcamera_sha\`: \`${libcam_sha}\` (previous: \`${prev_libcam:-none}\`)"
+            echo "- \`should_build_rpms\`: \`${build_rpms}\`"
+            echo "- \`should_build_libcamera\`: \`${build_libcam}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-kernel:
+    needs: [check]
+    if: needs.check.outputs.should_build_rpms == 'true'
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      kernel_evr: ${{ steps.kmeta.outputs.kernel_evr }}
+    steps:
+      - name: Checkout pipa-fedora-builder-45 scripts
+        uses: actions/checkout@v6
+        with:
+          path: builder
+
+      - name: Checkout Imtiaz-Official/pipa-fedora-packages
+        uses: actions/checkout@v6
+        with:
+          repository: Imtiaz-Official/pipa-fedora-packages
+          path: pkg
+
+      - name: Checkout linux-pipa (pinned 7.1.7-Stable commit)
+        uses: actions/checkout@v6
+        with:
+          repository: rr1111/linux-pipa
+          ref: 4e4b30b6533c498a2a87061e455330afa20dd3b6
+          fetch-depth: 1
+          path: linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6
+
+      - name: Prepare RPM sources tarball
+        run: |
+          mkdir -p rpmbuild/SOURCES local-rpms
+          tar --exclude=.git -czf rpmbuild/SOURCES/linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6.tar.gz linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6
+          cp pkg/kernel/* rpmbuild/SOURCES/
+
+      - name: Build patched pipa RPMs natively on ARM64
+        env:
+          FEDORA_VER: ${{ needs.check.outputs.fedora_version }}
+        run: |
+          chmod +x builder/.github/scripts/build-pipa-rpms.sh
+          docker run --rm \
+            -v "$(pwd)/builder/.github/scripts/build-pipa-rpms.sh:/build-pipa-rpms.sh:ro" \
+            -v "$(pwd)/pkg:/pkg:ro" \
+            -v "$(pwd)/rpmbuild/SOURCES:/sources:ro" \
+            -v "$(pwd)/local-rpms:/out" \
+            "fedora:${FEDORA_VER}" /bin/bash /build-pipa-rpms.sh /pkg /sources /out
+
+      - name: Record Kernel EVR
+        id: kmeta
+        run: |
+          evr="$(cat local-rpms/.kernel_evr)"
+          rm -f local-rpms/.kernel_evr
+          echo "kernel_evr=${evr}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ota-kernel-rpms
+          path: local-rpms/*.rpm
+
+  build-libcamera:
+    needs: [check]
+    if: needs.check.outputs.should_build_libcamera == 'true'
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      libcamera_evr: ${{ steps.lmeta.outputs.libcamera_evr }}
+    steps:
+      - name: Checkout Imtiaz-Official/pipa-fedora-packages
+        uses: actions/checkout@v6
+        with:
+          repository: Imtiaz-Official/pipa-fedora-packages
+          path: pkg
+
+      - name: Checkout Fedora libcamera spec and libcamera v0.7.2 source
+        env:
+          FEDORA_VER: ${{ needs.check.outputs.fedora_version }}
+        run: |
+          if git ls-remote --heads https://src.fedoraproject.org/rpms/libcamera.git "f${FEDORA_VER}" | grep -q .; then
+            branch="f${FEDORA_VER}"
+          else
+            branch="rawhide"
+          fi
+          git clone --depth=1 -b "${branch}" https://src.fedoraproject.org/rpms/libcamera.git rpmspec
+          git clone --depth=1 -b v0.7.2 https://github.com/libcamera-org/libcamera.git libcamera-v0.7.2
+          mkdir -p sources out
+          tar --exclude=.git -cjf sources/libcamera-v0.7.2.tar.bz2 libcamera-v0.7.2
+          cp rpmspec/* sources/
+          cp pkg/libcamera/*.patch sources/
+          sed -i 's/^Release:.*/Release: 7.pipa%{?dist}/' sources/libcamera.spec
+          sed -i '/^Patch02:/a Patch03: 0003-libipa-Add-OV13B10-and-Hi846-camera-sensor-helpers.patch\nPatch04: 0004-libcamera-sensor-Add-OV13B10-sensor-properties.patch' sources/libcamera.spec
+
+      - name: Build patched libcamera RPMs natively on ARM64
+        env:
+          FEDORA_VER: ${{ needs.check.outputs.fedora_version }}
+        run: |
+          docker run --rm \
+            -v "$(pwd)/sources:/sources" \
+            -v "$(pwd)/out:/out" \
+            "fedora:${FEDORA_VER}" bash -c '
+              set -euo pipefail
+              dnf install -y rpm-build dnf5-plugins bzip2
+              dnf builddep -y /sources/libcamera.spec
+              rpmbuild -bb \
+                --define "_sourcedir /sources" \
+                --define "_rpmdir /tmp/rpms" \
+                --define "_enable_debug_packages 0" \
+                --define "debug_package %{nil}" \
+                /sources/libcamera.spec
+              cp -v /tmp/rpms/aarch64/libcamera-0*.rpm /tmp/rpms/aarch64/libcamera-ipa-0*.rpm /tmp/rpms/aarch64/libcamera-gstreamer-0*.rpm /tmp/rpms/aarch64/libcamera-tools-0*.rpm /out/
+              rpm -qp --qf "%{VERSION}-%{RELEASE}" /out/libcamera-0*.rpm > /out/.libcamera_evr
+            '
+
+      - name: Record libcamera EVR
+        id: lmeta
+        run: |
+          evr="$(cat out/.libcamera_evr)"
+          rm -f out/.libcamera_evr
+          echo "libcamera_evr=${evr}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ota-libcamera-rpms
+          path: out/*.rpm
+
+  publish-ota:
+    needs: [check, build-kernel, build-libcamera]
+    if: always() && needs.check.outputs.should_build_rpms == 'true' && needs.build-kernel.result == 'success' && (needs.build-libcamera.result == 'success' || needs.build-libcamera.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ota-kernel-rpms
+          path: ota-dist
+
+      - if: needs.build-libcamera.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: ota-libcamera-rpms
+          path: ota-dist
+
+      - name: Package overlay, manifest, and publish ota-latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FEDORA_VER: ${{ needs.check.outputs.fedora_version }}
+          PKG_SHA: ${{ needs.check.outputs.pkg_sha }}
+          LIBCAM_SHA: ${{ needs.check.outputs.libcamera_sha }}
+          BUILDER_SHA: ${{ needs.check.outputs.builder_sha }}
+          KERNEL_EVR: ${{ needs.build-kernel.outputs.kernel_evr }}
+          LIBCAM_EVR: ${{ needs.build-libcamera.outputs.libcamera_evr }}
+        run: |
+          set -euo pipefail
+          if ! gh release view ota-latest >/dev/null 2>&1; then
+            gh release create ota-latest --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay)"
+          fi
+
+          if [ "${{ needs.build-libcamera.result }}" = "skipped" ]; then
+            gh release download ota-latest -p "libcamera*.rpm" -D ota-dist || true
+            if [ -z "${LIBCAM_EVR:-}" ]; then
+              gh release download ota-latest -p "ota-manifest.json" -D prev || true
+              [ -s prev/ota-manifest.json ] && LIBCAM_EVR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("libcamera_evr",""))' prev/ota-manifest.json)" || true
+            fi
+          fi
+
+          chmod +x .github/scripts/build-ota-overlay.sh .github/scripts/generate-ota-manifest.py
+          .github/scripts/build-ota-overlay.sh mkosi.skeleton ota-dist/pipa-ota-overlay.tar.gz
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null 2>&1 || true
+          python3 .github/scripts/generate-ota-manifest.py \
+            --dist-dir ota-dist \
+            --out ota-dist/ota-manifest.json \
+            --tag "ota-latest" \
+            --fedora-version "$FEDORA_VER" \
+            --builder-sha "$BUILDER_SHA" \
+            --pkg-sha "$PKG_SHA" \
+            --libcamera-sha "$LIBCAM_SHA" \
+            --kernel-evr "$KERNEL_EVR" \
+            --libcamera-evr "$LIBCAM_EVR"
+
+          (cd ota-dist && sha256sum * > SHA256SUMS.txt)
+
+          for old_asset in $(gh release view ota-latest --json assets --jq '.assets[].name | select(endswith(".rpm"))'); do
+            gh release delete-asset ota-latest "$old_asset" -y || true
+          done
+
+          gh release upload ota-latest ota-dist/* --clobber
+          gh release edit ota-latest --notes "Rolling OTA channel (kernel-pipa ${KERNEL_EVR}, packages ${PKG_SHA}, overlay ${BUILDER_SHA})."

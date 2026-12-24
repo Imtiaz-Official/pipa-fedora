@@ -138,6 +138,11 @@ jobs:
     outputs:
       kernel_evr: ${{ steps.kmeta.outputs.kernel_evr }}
     steps:
+      - name: Checkout pipa-fedora-builder-45 scripts
+        uses: actions/checkout@v6
+        with:
+          path: builder
+
       - name: Checkout Imtiaz-Official/pipa-fedora-packages
         uses: actions/checkout@v6
         with:
@@ -158,32 +163,17 @@ jobs:
           tar --exclude=.git -czf rpmbuild/SOURCES/linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6.tar.gz linux-pipa-4e4b30b6533c498a2a87061e455330afa20dd3b6
           cp pkg/kernel/* rpmbuild/SOURCES/
 
-      - name: Build patched kernel-pipa and pipa-metapkg RPMs natively on ARM64
+      - name: Build patched pipa RPMs natively on ARM64
         env:
           FEDORA_VER: ${{ needs.prepare.outputs.fedora_version }}
         run: |
+          chmod +x builder/.github/scripts/build-pipa-rpms.sh
           docker run --rm \
+            -v "$(pwd)/builder/.github/scripts/build-pipa-rpms.sh:/build-pipa-rpms.sh:ro" \
             -v "$(pwd)/pkg:/pkg:ro" \
             -v "$(pwd)/rpmbuild/SOURCES:/sources:ro" \
             -v "$(pwd)/local-rpms:/out" \
-            "fedora:${FEDORA_VER}" bash -c '
-              set -euo pipefail
-              dnf install -y rpm-build dnf5-plugins bzip2 kmod bash coreutils tar git-core which \
-                bzip2 xz findutils m4 perl-interpreter perl-Carp perl-devel perl-generators \
-                make diffutils gawk zstd gcc binutils redhat-rpm-config hmaccalc bison flex \
-                gcc-c++ net-tools hostname bc elfutils-devel dwarves python3 python3-devel \
-                python3-pyyaml glibc-static rsync opencsd-devel openssl-devel
-              rpmbuild -bb \
-                --define "_sourcedir /sources" \
-                --define "_rpmdir /tmp/rpms" \
-                /pkg/kernel/kernel.spec
-              rpmbuild -bb \
-                --define "_sourcedir /pkg/pipa-metapkg" \
-                --define "_rpmdir /tmp/rpms" \
-                /pkg/pipa-metapkg/pipa-metapkg.spec
-              cp -v /tmp/rpms/aarch64/*.rpm /out/
-              rpm -qp --qf "%{VERSION}-%{RELEASE}.%{ARCH}" /out/kernel-pipa-core-*.rpm > /out/.kernel_evr
-            '
+            "fedora:${FEDORA_VER}" /bin/bash /build-pipa-rpms.sh /pkg /sources /out
 
       - name: Record Kernel EVR
         id: kmeta
@@ -536,6 +526,22 @@ jobs:
           echo "date=${date_tag}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
+          chmod +x .github/scripts/build-ota-overlay.sh .github/scripts/generate-ota-manifest.py
+          .github/scripts/build-ota-overlay.sh mkosi.skeleton dist/pipa-ota-overlay.tar.gz
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null 2>&1 || true
+          libcam_sha="$(gh api "repos/Imtiaz-Official/pipa-fedora-packages/commits?path=libcamera&per_page=1" --jq '.[0].sha // ""' 2>/dev/null | cut -c1-12 || true)"
+          python3 .github/scripts/generate-ota-manifest.py \
+            --dist-dir dist \
+            --out dist/ota-manifest.json \
+            --tag "${tag}" \
+            --fedora-version "${FEDORA_VER}" \
+            --builder-sha "${BUILDER_SHA}" \
+            --pkg-sha "${PKG_SHA}" \
+            --libcamera-sha "${libcam_sha}" \
+            --kernel-evr "${KERNEL_EVR}" \
+            --libcamera-evr "${LIBCAMERA_EVR}"
+
           (
             cd dist
             sha256sum * > SHA256SUMS.txt
@@ -594,3 +600,21 @@ jobs:
           generate_release_notes: true
           files: dist/*
           draft: false
+
+      - name: Sync RPMs and OTA overlay to rolling ota-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ota-dist
+          cp dist/*.rpm dist/pipa-ota-overlay.tar.gz dist/ota-manifest.json ota-dist/
+          (cd ota-dist && sha256sum * > SHA256SUMS.txt)
+          if ! gh release view ota-latest >/dev/null 2>&1; then
+            gh release create ota-latest --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay) synced from ${{ steps.meta.outputs.tag }}"
+          else
+            # Remove stale RPMs so only the latest EVR set lives on ota-latest
+            for old_asset in $(gh release view ota-latest --json assets --jq '.assets[].name | select(endswith(".rpm"))'); do
+              gh release delete-asset ota-latest "$old_asset" -y || true
+            done
+          fi
+          gh release upload ota-latest ota-dist/* --clobber
+          gh release edit ota-latest --notes "Rolling OTA channel (RPMs + userspace overlay) synced from ${GITHUB_REF_NAME} / ${{ steps.meta.outputs.tag }} (kernel-pipa ${{ needs.build-kernel.outputs.kernel_evr }})."
