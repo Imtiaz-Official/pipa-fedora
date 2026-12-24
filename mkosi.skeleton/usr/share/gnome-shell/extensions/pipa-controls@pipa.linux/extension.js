@@ -409,6 +409,21 @@ class PipaControlsToggle extends QuickMenuToggle {
 
         this._syncInputSwitches();
         menuBox.add_child(toggleBox);
+
+        // 5. System OTA Updater launcher row
+        const otaBox = new St.BoxLayout({
+            x_expand: true,
+            style_class: 'pipa-pill-row',
+        });
+        this._otaBtn = createPillButton(_('System Updates'), 'software-update-available-symbolic', () => {
+            this.menu.close();
+            if (Main.panel.statusArea.quickSettings?.menu)
+                Main.panel.statusArea.quickSettings.menu.close();
+            GLib.spawn_command_line_async('/usr/local/bin/pipa-updater-gui');
+        });
+        otaBox.add_child(this._otaBtn);
+        menuBox.add_child(otaBox);
+
         this._updateScrollMaxHeight();
     }
 
@@ -419,7 +434,7 @@ class PipaControlsToggle extends QuickMenuToggle {
             const monitor = Main.layoutManager.primaryMonitor;
             const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor || 1;
             const logicalH = (monitor?.height ?? 800) / scale;
-            const maxH = Math.max(120, Math.round(logicalH * 0.24));
+            const maxH = Math.max(120, Math.round(logicalH * 0.26));
             this._scrollView.style = `max-height: ${maxH}px;`;
         } catch {
             this._scrollView.style = 'max-height: 190px;';

@@ -253,6 +253,9 @@ make_image() {
     if [[ -f "$image_mnt/usr/local/bin/pipa-ota-update" ]]; then
         chmod +x "$image_mnt/usr/local/bin/pipa-ota-update"
     fi
+    if [[ -f "$image_mnt/usr/local/bin/pipa-updater-gui" ]]; then
+        chmod +x "$image_mnt/usr/local/bin/pipa-updater-gui"
+    fi
 
     # Seed writable sensor registry directory for hexagonrpcd/SLPI accelerometer & ALS discovery
     if [[ -d "$image_mnt/usr/share/qcom/sm8250/Xiaomi/pipa/sensors" ]]; then
