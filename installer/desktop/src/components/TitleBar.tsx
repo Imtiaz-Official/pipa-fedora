@@ -10,7 +10,7 @@ interface Props {
 export function TitleBar({ snapshot }: Props) {
   const win = getCurrentWindow();
 
-  const pills = [
+  const transports = [
     {
       label: "ADB",
       active: snapshot.adbState === "device",
@@ -19,106 +19,103 @@ export function TitleBar({ snapshot }: Props) {
         snapshot.adbState === "device"
           ? snapshot.adbSerial
           : snapshot.adbState === "unauthorized"
-          ? "UNAUTH"
+          ? "Unauth"
           : snapshot.adbState === "offline"
-          ? "OFFLINE"
-          : "OFF",
+          ? "Offline"
+          : "Idle",
       dotCls:
         snapshot.adbState === "device"
-          ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
+          ? "bg-[#2EA043]"
           : snapshot.adbState === "unauthorized" || snapshot.adbState === "offline"
           ? "bg-amber-400"
-          : "bg-slate-600",
+          : "bg-[#4B5563]",
     },
     {
-      label: "FASTBOOT",
+      label: "Fastboot",
       active: Boolean(snapshot.fastbootSerial),
       warn: Boolean(snapshot.driverWarning),
       value: snapshot.fastbootSerial
-        ? `SLOT ${(snapshot.fastbootSlot || "?").toUpperCase()}`
+        ? `Slot ${(snapshot.fastbootSlot || "?").toUpperCase()}`
         : snapshot.driverWarning
-        ? "NO DRV"
-        : "OFF",
+        ? "No driver"
+        : "Idle",
       dotCls: snapshot.fastbootSerial
-        ? "bg-sky-400 shadow-[0_0_8px_#38bdf8]"
+        ? "bg-[#2F81F7]"
         : snapshot.driverWarning
         ? "bg-amber-400"
-        : "bg-slate-600",
+        : "bg-[#4B5563]",
     },
     {
-      label: "SERIAL",
+      label: "Serial",
       active: Boolean(snapshot.serialPort),
       warn: false,
-      value: snapshot.serialPort || "STANDBY",
-      dotCls: snapshot.serialPort ? "bg-indigo-400 shadow-[0_0_8px_#818cf8]" : "bg-slate-600",
+      value: snapshot.serialPort || "Idle",
+      dotCls: snapshot.serialPort ? "bg-[#2F81F7]" : "bg-[#4B5563]",
     },
   ];
 
   return (
     <header
       data-tauri-drag-region
-      className="h-12 shrink-0 bg-[#070910]/95 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between px-4 select-none"
+      className="h-11 shrink-0 bg-[#0E1014] border-b border-[#1F232C] flex items-center justify-between px-3.5 select-none"
     >
       {/* Brand Lockup */}
-      <div data-tauri-drag-region className="flex items-center gap-3">
-        <BrandLogo className="w-7 h-7 shrink-0 drop-shadow-[0_2px_8px_rgba(56,189,248,0.28)]" />
-        <div data-tauri-drag-region className="flex items-center gap-2">
-          <span data-tauri-drag-region className="text-[13px] font-semibold tracking-tight text-slate-100">
-            Pipa Dual-Boot <span className="text-sky-400 font-bold">Studio</span>
+      <div data-tauri-drag-region className="flex items-center gap-2.5">
+        <BrandLogo className="w-5 h-5 shrink-0" />
+        <div data-tauri-drag-region className="flex items-baseline gap-2">
+          <span data-tauri-drag-region className="text-[13px] font-semibold tracking-tight text-[#F3F4F6]">
+            Pipa Dual-Boot Studio
           </span>
-          <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded-md bg-white/[0.04] text-slate-400 border border-white/[0.07]">
-            v2.0
+          <span data-tauri-drag-region className="text-[11px] font-mono text-[#6B7280]">
+            2.0
           </span>
         </div>
       </div>
 
-      {/* Live Transport Telemetry Pills */}
-      <div
-        data-tauri-drag-region
-        className="hidden sm:flex items-center gap-1 rounded-full bg-white/[0.025] border border-white/[0.06] px-2 py-1"
-      >
-        {pills.map((p, idx) => (
-          <div key={p.label} className="flex items-center">
-            {idx > 0 && <span className="w-px h-3 bg-white/[0.08] mx-1.5" />}
-            <div className="flex items-center gap-1.5 px-1.5 text-[10px] font-mono tabular-nums">
-              <span className={`w-1.5 h-1.5 rounded-full ${p.dotCls}`} />
-              <span className="text-slate-500 font-semibold">{p.label}</span>
+      {/* Inline USB Transport Status */}
+      <div data-tauri-drag-region className="hidden sm:flex items-center gap-4">
+        {transports.map((t, idx) => (
+          <div key={t.label} className="flex items-center">
+            {idx > 0 && <span className="w-px h-3 bg-[#1F232C] mr-4" />}
+            <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${t.dotCls}`} />
+              <span className="text-[#6B7280] font-medium">{t.label}</span>
               <span
                 className={
-                  p.active
-                    ? "text-slate-100 font-semibold"
-                    : p.warn
-                    ? "text-amber-300 font-semibold"
-                    : "text-slate-500"
+                  t.active
+                    ? "text-[#F3F4F6] font-mono"
+                    : t.warn
+                    ? "text-amber-400 font-mono"
+                    : "text-[#6B7280] font-mono"
                 }
               >
-                {p.value}
+                {t.value}
               </span>
             </div>
           </div>
         ))}
       </div>
 
-      {/* Window Controls */}
-      <div className="flex items-center gap-0.5">
+      {/* Native Window Controls */}
+      <div className="flex items-center -mr-1">
         <button
           onClick={() => win.minimize()}
           title="Minimize"
-          className="w-9 h-7 rounded-md flex items-center justify-center text-slate-400 hover:bg-white/[0.07] hover:text-slate-100 transition-colors cursor-pointer"
+          className="w-9 h-7 rounded flex items-center justify-center text-[#9CA3AF] hover:bg-[#1A1E26] hover:text-[#F3F4F6] transition-colors cursor-pointer"
         >
           <Minus className="w-3.5 h-3.5" />
         </button>
         <button
           onClick={() => win.toggleMaximize()}
           title="Maximize"
-          className="w-9 h-7 rounded-md flex items-center justify-center text-slate-400 hover:bg-white/[0.07] hover:text-slate-100 transition-colors cursor-pointer"
+          className="w-9 h-7 rounded flex items-center justify-center text-[#9CA3AF] hover:bg-[#1A1E26] hover:text-[#F3F4F6] transition-colors cursor-pointer"
         >
           <Square className="w-3 h-3" />
         </button>
         <button
           onClick={() => win.close()}
           title="Close"
-          className="w-9 h-7 rounded-md flex items-center justify-center text-slate-400 hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
+          className="w-9 h-7 rounded flex items-center justify-center text-[#9CA3AF] hover:bg-[#E5484D] hover:text-white transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>

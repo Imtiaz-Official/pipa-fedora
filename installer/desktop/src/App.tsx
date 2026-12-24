@@ -327,7 +327,7 @@ export function App() {
   const maxFedora = plan?.maxFedoraGib ?? 180;
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#060911] text-slate-100 overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#0B0C0F] text-[#F3F4F6] overflow-hidden">
       <TitleBar snapshot={snapshot} />
 
       <div className="flex-1 min-h-0 flex">
@@ -342,107 +342,91 @@ export function App() {
           onFixBrightness={handleFixBrightness}
         />
 
-        <main className="flex-1 min-w-0 flex flex-col studio-grid-bg bg-radial-[at_85%_0%] from-sky-950/25 via-[#070910] to-[#06080E]">
+        <main className="flex-1 min-w-0 flex flex-col bg-[#0B0C0F]">
           {/* Step Header */}
-          <div className="px-6 py-4 border-b border-white/[0.06] bg-[#080B12]/90 backdrop-blur-sm flex items-center justify-between shrink-0">
+          <div className="px-7 py-3.5 border-b border-[#1F232C] bg-[#0B0C0F] flex items-center justify-between shrink-0">
             <div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-sky-500/12 border border-sky-400/25 text-sky-300">
-                  Step {step + 1} of {STEPS.length}
-                </span>
-                <h1 className="text-base font-bold tracking-tight text-slate-50">
-                  {STEPS[step].title}
-                </h1>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">{STEPS[step].sub}</p>
+              <h1 className="text-[15px] font-semibold tracking-tight text-[#F3F4F6]">
+                {STEPS[step].title}
+              </h1>
+              <p className="text-xs text-[#9CA3AF] mt-0.5">{STEPS[step].sub}</p>
             </div>
-            <div className="hidden sm:flex items-center gap-1.5">
-              {STEPS.map((st, idx) => (
-                <button
-                  key={st.title}
-                  onClick={() => navigateStep(idx)}
-                  title={st.title}
-                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                    idx === step
-                      ? "w-7 bg-sky-400"
-                      : stepDone[idx]
-                      ? "w-3 bg-emerald-400/70"
-                      : "w-3 bg-white/[0.12] hover:bg-white/[0.25]"
-                  }`}
-                />
-              ))}
-            </div>
+            <span className="text-xs font-mono text-[#6B7280] tabular-nums">
+              Step {step + 1} of {STEPS.length}
+            </span>
           </div>
 
           {/* Scrollable Step Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
-            {step === 0 && (
-              <StepDeviceRelease
-                snapshot={snapshot}
-                assets={assets}
-                releaseMode={releaseMode}
-                busy={busy}
-                onSetReleaseMode={setReleaseMode}
-                onBrowseZip={handleBrowseZip}
-                onBrowseFolder={handleBrowseFolder}
-                onAutoScan={handleAutoScan}
-                onDownloadRelease={handleDownloadRelease}
-                onInstallTools={handleInstallTools}
-              />
-            )}
-            {step === 1 && (
-              <StepBackup
-                probe={probe}
-                probePort={probePort}
-                backup={backup}
-                skipBackup={skipBackup}
-                busy={busy}
-                hasInstallerBoot={Boolean(assets.installerBootImg)}
-                onToggleSkipBackup={setSkipBackup}
-                onProbe={handleProbe}
-                onRunBackup={handleBackup}
-              />
-            )}
-            {step === 2 && (
-              <StepStorage
-                probe={probe}
-                plan={plan}
-                planError={planError}
-                fedoraGib={fedoraGib}
-                maxFedoraGib={maxFedora}
-                includeEsp={includeEsp}
-                skipRepart={skipRepart}
-                busy={busy}
-                hasBackup={Boolean(backup || skipBackup)}
-                onChangeFedoraGib={setFedoraGib}
-                onToggleEsp={setIncludeEsp}
-                onToggleSkipRepart={setSkipRepart}
-                onExecuteRepartition={handleExecuteRepartition}
-              />
-            )}
-            {step === 3 && (
-              <StepAccount
-                config={config}
-                detectedTimezone={detectedTz}
-                onChange={(c) => {
-                  setConfig(c);
-                  setAccountReviewed(true);
-                }}
-              />
-            )}
-            {step === 4 && (
-              <StepFlash
-                snapshot={snapshot}
-                assets={assets}
-                probe={probe}
-                backup={backup}
-                skipBackup={skipBackup}
-                config={config}
-                busy={busy}
-                onFlash={handleFlash}
-                onInstallApk={handleInstallApk}
-              />
-            )}
+          <div className="flex-1 min-h-0 overflow-y-auto px-7 py-5">
+            <div className="max-w-4xl mx-auto">
+              {step === 0 && (
+                <StepDeviceRelease
+                  snapshot={snapshot}
+                  assets={assets}
+                  releaseMode={releaseMode}
+                  busy={busy}
+                  onSetReleaseMode={setReleaseMode}
+                  onBrowseZip={handleBrowseZip}
+                  onBrowseFolder={handleBrowseFolder}
+                  onAutoScan={handleAutoScan}
+                  onDownloadRelease={handleDownloadRelease}
+                  onInstallTools={handleInstallTools}
+                />
+              )}
+              {step === 1 && (
+                <StepBackup
+                  probe={probe}
+                  probePort={probePort}
+                  backup={backup}
+                  skipBackup={skipBackup}
+                  busy={busy}
+                  hasInstallerBoot={Boolean(assets.installerBootImg)}
+                  onToggleSkipBackup={setSkipBackup}
+                  onProbe={handleProbe}
+                  onRunBackup={handleBackup}
+                />
+              )}
+              {step === 2 && (
+                <StepStorage
+                  probe={probe}
+                  plan={plan}
+                  planError={planError}
+                  fedoraGib={fedoraGib}
+                  maxFedoraGib={maxFedora}
+                  includeEsp={includeEsp}
+                  skipRepart={skipRepart}
+                  busy={busy}
+                  hasBackup={Boolean(backup || skipBackup)}
+                  onChangeFedoraGib={setFedoraGib}
+                  onToggleEsp={setIncludeEsp}
+                  onToggleSkipRepart={setSkipRepart}
+                  onExecuteRepartition={handleExecuteRepartition}
+                />
+              )}
+              {step === 3 && (
+                <StepAccount
+                  config={config}
+                  detectedTimezone={detectedTz}
+                  onChange={(c) => {
+                    setConfig(c);
+                    setAccountReviewed(true);
+                  }}
+                />
+              )}
+              {step === 4 && (
+                <StepFlash
+                  snapshot={snapshot}
+                  assets={assets}
+                  probe={probe}
+                  backup={backup}
+                  skipBackup={skipBackup}
+                  config={config}
+                  busy={busy}
+                  onFlash={handleFlash}
+                  onInstallApk={handleInstallApk}
+                />
+              )}
+            </div>
           </div>
 
           {/* Console Drawer + Pinned Footer */}
@@ -459,9 +443,9 @@ export function App() {
             }}
           />
 
-          <footer className="shrink-0 bg-[#080B12] border-t border-white/[0.06] px-6 py-3 space-y-2.5">
+          <footer className="shrink-0 bg-[#0E1014] border-t border-[#1F232C] px-7 py-3 space-y-2.5">
             <div className="flex items-center justify-between text-xs tabular-nums">
-              <span className="text-slate-300 truncate pr-4">{progress.message}</span>
+              <span className="text-[#9CA3AF] truncate pr-4">{progress.message}</span>
               <div className="flex items-center gap-3 font-mono shrink-0">
                 {progress.speedMbps !== null && progress.speedMbps > 0 && (
                   <span className="text-[11px] text-emerald-400 inline-flex items-center gap-1">
@@ -470,30 +454,30 @@ export function App() {
                   </span>
                 )}
                 {progress.etaSecs !== null && progress.etaSecs > 0 && (
-                  <span className="text-[11px] text-slate-400">ETA {progress.etaSecs}s</span>
+                  <span className="text-[11px] text-[#9CA3AF]">ETA {progress.etaSecs}s</span>
                 )}
                 {progress.percent > 0 && (
-                  <span className="text-sky-400 font-bold">{Math.round(progress.percent)}%</span>
+                  <span className="text-[#F3F4F6] font-medium">{Math.round(progress.percent)}%</span>
                 )}
               </div>
             </div>
 
-            <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+            <div className="h-1 w-full rounded-full bg-[#1C2029] overflow-hidden">
               <div
                 style={{ width: `${progress.percent}%` }}
-                className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-blue-500 transition-all duration-150"
+                className="h-full rounded-full bg-[#2F81F7] transition-all duration-150"
               />
             </div>
 
             <div className="flex items-center justify-between pt-0.5">
-              <span className="text-[11px] text-slate-500">
-                Xiaomi Pad 6 (<code className="font-mono text-slate-400">pipa</code>) · Zero-TWRP Automation
+              <span className="text-[11px] text-[#6B7280]">
+                Xiaomi Pad 6 (<code className="font-mono text-[#9CA3AF]">pipa</code>) · Slot B Provisioner
               </span>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => navigateStep(step - 1)}
                   disabled={step === 0}
-                  className="px-3.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#161922] hover:bg-[#1D212D] border border-[#222630] text-xs font-medium text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Back
@@ -501,9 +485,9 @@ export function App() {
                 <button
                   onClick={() => navigateStep(step + 1)}
                   disabled={step === STEPS.length - 1}
-                  className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 hover:brightness-110 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-35 cursor-pointer shadow-md shadow-sky-500/20"
+                  className="px-4 py-1.5 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-35 cursor-pointer"
                 >
-                  Next
+                  Continue
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>

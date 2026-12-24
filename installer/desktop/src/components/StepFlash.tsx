@@ -1,4 +1,4 @@
-import { CheckCircle2, Eye, EyeOff, Play, ShieldAlert, Smartphone, Terminal } from "lucide-react";
+import { AlertCircle, Check, Eye, EyeOff, Play, Smartphone, Terminal } from "lucide-react";
 import { useState } from "react";
 import { BackupSummary, DeviceSnapshot, FirstBootConfig, LocalReleaseAssets, ProbeInfo } from "../types";
 
@@ -66,90 +66,89 @@ export function StepFlash({
 
   return (
     <div className="space-y-4">
-      <section className="studio-card rounded-2xl p-5 space-y-4">
+      <section className="bg-[#13161C] border border-[#222630] rounded-xl p-5 space-y-4">
         <div>
-          <h3 className="text-sm font-semibold text-slate-100">Pre-Flight Gate & Slot B Deployment</h3>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Flashes <code className="font-mono text-slate-300">boot_b</code> + <code className="font-mono text-slate-300">linux</code>, clears <code className="font-mono text-slate-300">dtbo_b</code>, writes <code className="font-mono text-slate-300">/etc/pipa-firstboot.env</code>, activates Slot B, and boots Fedora Linux. Android Slot A stays untouched.
+          <h3 className="text-sm font-semibold text-[#F3F4F6]">Pre-Flight Verification</h3>
+          <p className="text-xs text-[#9CA3AF] mt-0.5">
+            Flashes <code className="font-mono text-[#E5E7EB]">boot_b</code> + <code className="font-mono text-[#E5E7EB]">linux</code>, clears <code className="font-mono text-[#E5E7EB]">dtbo_b</code>, writes <code className="font-mono text-[#E5E7EB]">/etc/pipa-firstboot.env</code>, activates Slot B, and boots Fedora Linux. Android Slot A stays untouched.
           </p>
         </div>
 
-        <div className="studio-well rounded-xl divide-y divide-white/[0.05]">
+        <div className="bg-[#0D0F13] border border-[#222630] rounded-lg divide-y divide-[#1F232C]">
           {checks.map((c) => (
             <div key={c.label} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 {c.ok ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" strokeWidth={2.25} />
                 ) : (
-                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
                 )}
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-200">{c.label}</div>
-                  <div className="text-[11px] font-mono text-slate-400 truncate">{c.detail}</div>
+                  <div className="text-xs font-medium text-[#F3F4F6]">{c.label}</div>
+                  <div className="text-[11px] font-mono text-[#9CA3AF] truncate">{c.detail}</div>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 shrink-0">
                 {c.hasEye && (
                   <button
                     type="button"
                     onClick={() => setShowPass((v) => !v)}
                     title={showPass ? "Hide password" : "Show password"}
-                    className="p-1 rounded-md text-slate-400 hover:text-sky-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
+                    aria-label="Toggle first-boot password visibility"
+                    className="p-1 rounded-md text-[#6B7280] hover:text-[#F3F4F6] hover:bg-[#191D26] transition-colors cursor-pointer"
                   >
                     {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
                 )}
-                <span
-                  className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                    c.ok
-                      ? "bg-emerald-500/12 border-emerald-400/25 text-emerald-300"
-                      : "bg-amber-500/12 border-amber-400/25 text-amber-300"
-                  }`}
-                >
-                  {c.ok ? "PASS" : "CHECK"}
+                <span className={`text-xs font-medium ${c.ok ? "text-emerald-400" : "text-amber-400"}`}>
+                  {c.ok ? "Pass" : "Required"}
                 </span>
               </div>
             </div>
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 pt-1">
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <button
+            type="button"
             onClick={() => onFlash(true)}
             disabled={busy}
-            className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-semibold text-slate-200 inline-flex items-center gap-2 transition-colors disabled:opacity-45 cursor-pointer"
+            title="Preview flash commands with zero device writes"
+            className="px-4 py-2 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-2 transition-colors disabled:opacity-45 cursor-pointer"
           >
-            <Terminal className="w-3.5 h-3.5 text-sky-400" />
-            Dry-Run Preview (Zero Writes)
+            <Terminal className="w-3.5 h-3.5 text-[#9CA3AF]" />
+            Dry Run
           </button>
 
           <button
+            type="button"
             onClick={() => onFlash(false)}
             disabled={busy || !hasFedora}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 hover:brightness-110 text-slate-950 text-xs font-bold inline-flex items-center gap-2 shadow-lg shadow-sky-500/25 transition-all disabled:opacity-40 cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-[#2F81F7] hover:bg-[#3B8BF9] text-white text-xs font-medium inline-flex items-center gap-2 transition-colors disabled:opacity-40 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            Flash & Boot Fedora Linux
+            Flash &amp; Boot Fedora Linux
           </button>
         </div>
       </section>
 
-      <section className="studio-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-[#13161C] border border-[#222630] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h4 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+          <h4 className="text-sm font-medium text-[#F3F4F6] flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-emerald-400" />
-            Install DualBoot Switcher APK on Android
+            Android Switcher App
           </h4>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-[#9CA3AF] mt-0.5">
             {snapshot.mode === "adb"
-              ? "Android ADB linked — click Install APK for 1-tap switching from HyperOS."
+              ? "Android ADB linked — install PipaDualBootSwitcher.apk for 1-tap switching from HyperOS."
               : "Boot Android with USB Debugging enabled to push PipaDualBootSwitcher.apk."}
           </p>
         </div>
         <button
+          type="button"
           onClick={onInstallApk}
           disabled={busy || snapshot.mode !== "adb"}
-          className="px-4 py-2 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-semibold transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+          className="px-3.5 py-2 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-emerald-400 text-xs font-medium transition-colors disabled:opacity-40 cursor-pointer shrink-0"
         >
           Install APK via ADB
         </button>

@@ -19,8 +19,8 @@ export function StudioCheckbox({
 }: CheckboxProps) {
   const checkedCls =
     accent === "emerald"
-      ? "bg-gradient-to-br from-emerald-400 to-teal-500 border-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.35)] text-slate-950"
-      : "bg-gradient-to-br from-sky-400 to-blue-500 border-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.35)] text-slate-950";
+      ? "bg-[#2EA043] border-[#2EA043] text-white"
+      : "bg-[#2F81F7] border-[#2F81F7] text-white";
 
   return (
     <button
@@ -30,19 +30,19 @@ export function StudioCheckbox({
       disabled={disabled}
       onClick={() => !disabled && onChange(!checked)}
       className={`group inline-flex items-center gap-2.5 text-left text-xs transition-colors ${
-        disabled ? "opacity-45 cursor-not-allowed text-slate-500" : "cursor-pointer text-slate-200 hover:text-white"
+        disabled ? "opacity-45 cursor-not-allowed text-[#6B7280]" : "cursor-pointer text-[#E5E7EB] hover:text-[#F3F4F6]"
       }`}
     >
       <span
-        className={`w-[17px] h-[17px] rounded-[5px] border flex items-center justify-center shrink-0 transition-all duration-150 ${
+        className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors duration-150 ${
           checked
             ? checkedCls
-            : "bg-[#070A12] border-white/[0.16] group-hover:border-sky-400/50 shadow-inner"
+            : "bg-[#0D0F13] border-[#2F3542] group-hover:border-[#4B5563]"
         }`}
       >
         <Check
-          className={`w-3 h-3 transition-transform duration-150 ${checked ? "scale-100" : "scale-0"}`}
-          strokeWidth={3.2}
+          className={`w-3 h-3 text-white transition-transform duration-150 ${checked ? "scale-100" : "scale-0"}`}
+          strokeWidth={2.75}
         />
       </span>
       <span className="leading-snug">{label}</span>
@@ -132,21 +132,21 @@ export function StudioSelect({ value, options, onChange, placeholder = "Select..
           setQuery("");
           setOpen((v) => !v);
         }}
-        className={`studio-well w-full rounded-xl px-3.5 py-2 text-xs font-mono flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-          open ? "border-sky-400/60 text-white" : "text-slate-100 hover:border-white/[0.14]"
+        className={`w-full rounded-lg bg-[#0D0F13] border px-3 py-2 text-xs font-mono flex items-center justify-between gap-2 transition-colors cursor-pointer focus:outline-none focus:border-[#2F81F7] ${
+          open ? "border-[#2F81F7] text-[#F3F4F6]" : "border-[#222630] text-[#F3F4F6] hover:border-[#2F3542]"
         }`}
       >
         <span className="truncate flex items-center gap-2">
           <span>{selected?.label || placeholder}</span>
           {selected?.badge && (
-            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+            <span className="text-[10px] font-sans font-medium px-1.5 py-0.5 rounded bg-[#162B22] text-emerald-400">
               {selected.badge}
             </span>
           )}
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
-            open ? "rotate-180 text-sky-400" : ""
+          className={`w-3.5 h-3.5 text-[#6B7280] shrink-0 transition-transform duration-150 ${
+            open ? "rotate-180 text-[#9CA3AF]" : ""
           }`}
         />
       </button>
@@ -163,23 +163,23 @@ export function StudioSelect({ value, options, onChange, placeholder = "Select..
                 ? { bottom: window.innerHeight - coords.top }
                 : { top: coords.top }),
             }}
-            className="z-[9999] rounded-xl bg-[#0B101D]/98 backdrop-blur-xl border border-white/[0.12] shadow-[0_20px_48px_rgba(0,0,0,0.9)] overflow-hidden"
+            className="z-[9999] rounded-lg bg-[#161922] border border-[#282E3B] shadow-[0_12px_32px_rgba(0,0,0,0.65)] overflow-hidden"
           >
-            <div className="p-2 border-b border-white/[0.06] flex items-center gap-2 bg-white/[0.02]">
-              <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <div className="p-2 border-b border-[#1F232C] flex items-center gap-2 bg-[#13161C]">
+              <Search className="w-3.5 h-3.5 text-[#6B7280] shrink-0" />
               <input
                 type="text"
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search timezone..."
-                className="w-full bg-transparent text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                className="w-full bg-transparent text-xs font-mono text-[#F3F4F6] placeholder:text-[#6B7280] focus:outline-none"
               />
             </div>
 
             <div className="max-h-52 overflow-y-auto p-1 space-y-0.5">
               {filtered.length === 0 ? (
-                <div className="px-3 py-2 text-xs text-slate-500 font-mono">No matches</div>
+                <div className="px-3 py-2 text-xs text-[#6B7280] font-mono">No matches</div>
               ) : (
                 filtered.map((opt) => {
                   const active = opt.value === value;
@@ -191,21 +191,21 @@ export function StudioSelect({ value, options, onChange, placeholder = "Select..
                         onChange(opt.value);
                         setOpen(false);
                       }}
-                      className={`w-full px-2.5 py-2 rounded-lg text-left text-xs font-mono flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      className={`w-full px-2.5 py-1.5 rounded-md text-left text-xs font-mono flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                         active
-                          ? "bg-sky-500/15 text-sky-200 border border-sky-400/25"
-                          : "text-slate-300 hover:bg-white/[0.05] hover:text-white border border-transparent"
+                          ? "bg-[#1F2532] text-[#F3F4F6]"
+                          : "text-[#9CA3AF] hover:bg-[#191D26] hover:text-[#F3F4F6]"
                       }`}
                     >
                       <span className="truncate flex items-center gap-2">
                         <span>{opt.label}</span>
                         {opt.badge && (
-                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+                          <span className="text-[10px] font-sans font-medium px-1.5 py-0.5 rounded bg-[#162B22] text-emerald-400">
                             {opt.badge}
                           </span>
                         )}
                       </span>
-                      {active && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" strokeWidth={2.5} />}
+                      {active && <Check className="w-3.5 h-3.5 text-[#2F81F7] shrink-0" strokeWidth={2.25} />}
                     </button>
                   );
                 })
