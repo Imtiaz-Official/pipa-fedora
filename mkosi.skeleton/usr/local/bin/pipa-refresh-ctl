@@ -24,7 +24,7 @@ except (ImportError, ValueError):
 CONNECTOR = "DSI-1"
 STANDARD_RATES = (60, 90, 120, 144)
 DEFAULT_CONF = {
-    "auto": 1,
+    "auto": 0,
     "high_hz": 120,
     "idle_hz": 60,
     "idle_ms": 3000,
@@ -465,38 +465,11 @@ class RefreshDaemon:
             print(f"pipa-refresh-ctl: AddUserActiveWatch failed: {err}", file=sys.stderr)
 
     def _sync_watches(self) -> None:
-        if not self.idle_proxy.get_name_owner():
-            return
-        need_watches = self.cfg["auto"] == 1 and self.power_profile != "power-saver"
-        if not need_watches:
-            self._clear_watches()
-            return
-
-        desired_ms = self.cfg["idle_ms"]
-        if self.idle_watch_id is not None and self.watch_idle_ms == desired_ms:
-            return
-
+        # Disable IdleMonitor-based rate changes: DSI-1 modesets reset the Novatek
+        # touch controller and blank the panel (~1s flicker per tap). Auto mode
+        # tracks net.hadess.PowerProfiles only (power-saver -> 60 Hz).
         self._clear_watches()
-        try:
-            cur_idle = int(
-                self.idle_proxy.call_sync(
-                    "GetIdletime", None, Gio.DBusCallFlags.NONE, -1, None
-                ).unpack()[0]
-            )
-            self.is_idle = cur_idle >= desired_ms
-            res = self.idle_proxy.call_sync(
-                "AddIdleWatch",
-                GLib.Variant("(t)", (desired_ms,)),
-                Gio.DBusCallFlags.NONE,
-                -1,
-                None,
-            )
-            self.idle_watch_id = int(res.unpack()[0])
-            self.watch_idle_ms = desired_ms
-            if self.is_idle:
-                self._arm_active_watch()
-        except GLib.Error as err:
-            print(f"pipa-refresh-ctl: idle watch setup failed: {err}", file=sys.stderr)
+        self.is_idle = False
 
     def _on_idle_signal(
         self,
@@ -505,25 +478,14 @@ class RefreshDaemon:
         signal_name: str,
         params: GLib.Variant,
     ) -> None:
-        if signal_name != "WatchFired":
-            return
-        wid = int(params.unpack()[0])
-        if wid == self.idle_watch_id:
-            self.is_idle = True
-            self._arm_active_watch()
-            self._reconcile()
-        elif wid == self.active_watch_id:
-            # Mutter automatically removes user-active watches once fired.
-            self.active_watch_id = None
-            self.is_idle = False
-            self._reconcile()
+        return
 
     def _desired_hz(self) -> int | None:
+        if self.cfg["auto"] != 1:
+            return None
         if self.power_profile == "power-saver":
-            return 60
-        if self.cfg["auto"] == 1:
-            return self.cfg["idle_hz"] if self.is_idle else self.cfg["high_hz"]
-        return None
+            return self.cfg["idle_hz"]
+        return self.cfg["high_hz"]
 
     def _reconcile(self) -> None:
         if not self.display_proxy.get_name_owner():
