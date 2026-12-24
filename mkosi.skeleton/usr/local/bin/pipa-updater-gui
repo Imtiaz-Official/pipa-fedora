@@ -18,6 +18,21 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 OTA_BIN = "/usr/local/bin/pipa-ota-update"
 
 
+def esc(text: object) -> str:
+    return GLib.markup_escape_text(str(text))
+
+
+def make_action_row(title: str, subtitle: str = "", icon_name: str | None = None) -> Adw.ActionRow:
+    row = Adw.ActionRow(title=esc(title), subtitle=esc(subtitle), use_markup=False)
+    row.set_title(title)
+    row.set_subtitle(subtitle)
+    if icon_name:
+        icon = Gtk.Image.new_from_icon_name(icon_name)
+        icon.set_valign(Gtk.Align.CENTER)
+        row.add_prefix(icon)
+    return row
+
+
 class PipaUpdaterWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title="Pipa System Updater")
@@ -107,10 +122,10 @@ class PipaUpdaterWindow(Adw.ApplicationWindow):
 
         # System info group
         sys_group = Adw.PreferencesGroup(title="Device Status")
-        self._running_row = Adw.ActionRow(title="Running Kernel", subtitle="—")
-        self._installed_row = Adw.ActionRow(title="Installed Kernel", subtitle="—")
-        self._channel_row = Adw.ActionRow(title="Update Channel", subtitle="Imtiaz-Official/pipa-fedora (ota-latest)")
-        self._last_check_row = Adw.ActionRow(title="Last Sync", subtitle="—")
+        self._running_row = make_action_row("Running Kernel", "—")
+        self._installed_row = make_action_row("Installed Kernel", "—")
+        self._channel_row = make_action_row("Update Channel", "Imtiaz-Official/pipa-fedora (ota-latest)")
+        self._last_check_row = make_action_row("Last Sync", "—")
         sys_group.add(self._running_row)
         sys_group.add(self._installed_row)
         sys_group.add(self._channel_row)
@@ -219,32 +234,28 @@ class PipaUpdaterWindow(Adw.ApplicationWindow):
 
         if need_overlay:
             ov = plan.get("overlay") or {}
-            row = Adw.ActionRow(
-                title="System Fixes & GNOME Extensions",
-                subtitle=f"Userspace overlay update ({plan.get('builder_sha') or ov.get('filename')})",
+            row = make_action_row(
+                "System Fixes & GNOME Extensions",
+                f"Userspace overlay update ({plan.get('builder_sha') or ov.get('filename')})",
+                "emblem-system-symbolic",
             )
-            row.add_prefix(Gtk.Image.new_from_icon_name("emblem-system-symbolic"))
             self._updates_group.add(row)
             self._rows.append(row)
 
         for r in rpm_updates:
             old_v = r.get("installed") or "not installed"
             new_v = r.get("evr") or r.get("version")
-            row = Adw.ActionRow(
-                title=str(r.get("name")),
-                subtitle=f"{old_v}  →  {new_v}",
-            )
             icon_name = "application-x-firmware-symbolic" if str(r.get("name")).startswith("kernel-pipa") else "package-x-generic-symbolic"
-            row.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
+            row = make_action_row(str(r.get("name")), f"{old_v}  →  {new_v}", icon_name)
             self._updates_group.add(row)
             self._rows.append(row)
 
         if not self._rows:
-            row = Adw.ActionRow(
-                title="Everything is up to date",
-                subtitle=f"Builder {plan.get('builder_sha') or 'current'} · Packages {plan.get('pkg_sha') or 'current'}",
+            row = make_action_row(
+                "Everything is up to date",
+                f"Builder {plan.get('builder_sha') or 'current'} · Packages {plan.get('pkg_sha') or 'current'}",
+                "emblem-ok-symbolic",
             )
-            row.add_prefix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
             self._updates_group.add(row)
             self._rows.append(row)
 
