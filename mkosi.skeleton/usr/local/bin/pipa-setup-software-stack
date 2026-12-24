@@ -3,16 +3,36 @@ set -euo pipefail
 
 # Compile local dconf database if missing or stale
 if command -v dconf >/dev/null 2>&1 && [[ -d /etc/dconf/db/local.d ]]; then
-    if [[ ! -f /etc/dconf/db/local ]] || [[ /etc/dconf/db/local.d/00-pipa-software -nt /etc/dconf/db/local ]]; then
+    needs_dconf_update=0
+    if [[ ! -f /etc/dconf/db/local ]]; then
+        needs_dconf_update=1
+    else
+        for f in /etc/dconf/db/local.d/*; do
+            [[ -e "$f" ]] || continue
+            if [[ "$f" -nt /etc/dconf/db/local ]]; then
+                needs_dconf_update=1
+                break
+            fi
+        done
+    fi
+    if [[ "$needs_dconf_update" -eq 1 ]]; then
         dconf update || true
     fi
 fi
+
+# Tune libdnf5 / dnf5daemon-server for parallel downloads and fastest mirror selection
+mkdir -p /etc/dnf/libdnf5.conf.d
+cat > /etc/dnf/libdnf5.conf.d/10-pipa-speed.conf <<'EOF'
+[main]
+max_parallel_downloads=10
+fastestmirror=True
+EOF
 
 # Configure Flatpak remotes: remove/disable multi-GB Fedora OCI remotes and enable Flathub
 if command -v flatpak >/dev/null 2>&1; then
     for remote in fedora fedora-testing; do
         if flatpak remotes --system --columns=name 2>/dev/null | grep -qx "$remote"; then
-            if flatpak list --system --app --columns=origin 2>/dev/null | grep -qx "$remote"; then
+            if flatpak list --system --columns=origin 2>/dev/null | grep -qx "$remote"; then
                 flatpak remote-modify --system --disable "$remote" || true
             else
                 flatpak remote-delete --system --force "$remote" || true

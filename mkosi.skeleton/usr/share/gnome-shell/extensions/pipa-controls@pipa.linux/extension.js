@@ -43,6 +43,8 @@ const A11Y_APPS_SCHEMA = 'org.gnome.desktop.a11y.applications';
 const A11Y_OSK_KEY = 'screen-keyboard-enabled';
 const TOUCHPAD_SCHEMA = 'org.gnome.desktop.peripherals.touchpad';
 const TOUCHPAD_EVENTS_KEY = 'send-events';
+const POWER_SETTINGS_SCHEMA = 'org.gnome.settings-daemon.plugins.power';
+const AMBIENT_ENABLED_KEY = 'ambient-enabled';
 
 const REFRESH_OPTIONS = [
     { id: '60', hz: 60, label: '60' },
@@ -56,6 +58,12 @@ const PROFILE_OPTIONS = [
     { id: 'power-saver', label: 'Saver', icon: 'power-profile-power-saver-symbolic' },
     { id: 'balanced', label: 'Balanced', icon: 'power-profile-balanced-symbolic' },
     { id: 'performance', label: 'Perf', icon: 'power-profile-performance-symbolic' },
+];
+
+const SCALE_OPTIONS = [
+    { id: '1.67', target: 1.67, label: '167%' },
+    { id: '2.00', target: 2.0, label: '200%' },
+    { id: '2.25', target: 2.25, label: '225%' },
 ];
 
 const TEXT_DECODER = new TextDecoder('utf-8');
@@ -280,6 +288,7 @@ class PipaControlsToggle extends QuickMenuToggle {
         this._chargeBusy = false;
 
         this._currentHz = null;
+        this._currentScale = null;
         this._activeProfile = 'balanced';
         this._availableProfiles = new Set(['power-saver', 'balanced', 'performance']);
         this._powerProfileEndpoint = null;
@@ -288,6 +297,7 @@ class PipaControlsToggle extends QuickMenuToggle {
         this._settings = ext.getSettings();
         this._a11ySettings = new Gio.Settings({ schema_id: A11Y_APPS_SCHEMA });
         this._touchpadSettings = new Gio.Settings({ schema_id: TOUCHPAD_SCHEMA });
+        this._powerSettings = new Gio.Settings({ schema_id: POWER_SETTINGS_SCHEMA });
 
         this.menu.setHeader('tablet-symbolic', _('Pipa Controls'), _('Xiaomi Pad 6'));
 
@@ -345,14 +355,23 @@ class PipaControlsToggle extends QuickMenuToggle {
         this._profileButtons = profileSection.buttons;
         menuBox.add_child(profileSection.container);
 
-        // 3. Charge & Input single compact 4-pill row so full menu fits in landscape without scrolling
+        // 3. Display Scale section (resolved against Mutter supported scales)
+        const scaleSection = createPillSection(
+            _('Display Scale'),
+            SCALE_OPTIONS,
+            opt => this._setDisplayScale(opt.target)
+        );
+        this._scaleButtons = scaleSection.buttons;
+        menuBox.add_child(scaleSection.container);
+
+        // 4. Charge, Input & Auto Brightness single compact 5-pill row
         const toggleBox = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
             style_class: 'pipa-section-box',
         });
         toggleBox.add_child(new St.Label({
-            text: _('Charge & Input'),
+            text: _('Quick Toggles'),
             style_class: 'pipa-section-title',
             x_align: Clutter.ActorAlign.START,
         }));
@@ -377,10 +396,15 @@ class PipaControlsToggle extends QuickMenuToggle {
             if (!this._syncingUi)
                 this._touchpadSettings.set_string(TOUCHPAD_EVENTS_KEY, this._touchpadBtn.checked ? 'disabled' : 'enabled');
         });
+        this._autoBrightBtn = createPillButton(_('ALS'), 'display-brightness-symbolic', () => {
+            if (!this._syncingUi)
+                this._powerSettings.set_boolean(AMBIENT_ENABLED_KEY, !this._autoBrightBtn.checked);
+        });
         quickRow.add_child(this._limitBtn);
         quickRow.add_child(this._bypassBtn);
         quickRow.add_child(this._oskBtn);
         quickRow.add_child(this._touchpadBtn);
+        quickRow.add_child(this._autoBrightBtn);
         toggleBox.add_child(quickRow);
 
         this._syncInputSwitches();
@@ -421,6 +445,10 @@ class PipaControlsToggle extends QuickMenuToggle {
         });
 
         this._touchpadHandlerId = this._touchpadSettings.connect(`changed::${TOUCHPAD_EVENTS_KEY}`, () => {
+            this._syncInputSwitches();
+        });
+
+        this._ambientHandlerId = this._powerSettings.connect(`changed::${AMBIENT_ENABLED_KEY}`, () => {
             this._syncInputSwitches();
         });
 
@@ -513,6 +541,8 @@ class PipaControlsToggle extends QuickMenuToggle {
             this._oskBtn.checked = this._a11ySettings.get_boolean(A11Y_OSK_KEY);
             this._touchpadBtn.checked =
                 this._touchpadSettings.get_string(TOUCHPAD_EVENTS_KEY) !== 'disabled';
+            if (this._autoBrightBtn && this._powerSettings)
+                this._autoBrightBtn.checked = this._powerSettings.get_boolean(AMBIENT_ENABLED_KEY);
         } finally {
             this._syncingUi = false;
         }
@@ -628,15 +658,20 @@ class PipaControlsToggle extends QuickMenuToggle {
             if (this._destroyed)
                 return;
 
-            const [, monitors] = reply.recursiveUnpack();
+            const [, monitors, logicalMonitors] = reply.recursiveUnpack();
             const builtin = this._findBuiltinMonitor(monitors);
             if (builtin) {
                 const currentMode = builtin[1].find(m => m[6]?.['is-current'] === true);
                 if (currentMode)
                     this._currentHz = currentMode[3];
+                const builtinConnector = builtin[0][0];
+                const lm = logicalMonitors?.find(l => l[5]?.some(m => m[0] === builtinConnector));
+                if (lm)
+                    this._currentScale = lm[2];
             }
 
             this._updateRefreshButtons();
+            this._updateScaleButtons();
             this._updateSubtitle();
 
             if (this._settings.get_string('refresh-mode') === 'auto' && !findRefreshCtlPath())
@@ -757,6 +792,102 @@ class PipaControlsToggle extends QuickMenuToggle {
         } catch (err) {
             if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 console.error(`Pipa Controls: ApplyMonitorsConfig failed: ${err.message}`);
+        } finally {
+            this._applyingRefresh = false;
+        }
+    }
+
+    _updateScaleButtons() {
+        if (!this._scaleButtons)
+            return;
+        for (const opt of SCALE_OPTIONS) {
+            const btn = this._scaleButtons.get(opt.id);
+            if (!btn)
+                continue;
+            btn.checked = this._currentScale !== null && Math.abs(this._currentScale - opt.target) < 0.05;
+        }
+    }
+
+    async _setDisplayScale(requestedScale) {
+        if (this._applyingRefresh || this._destroyed)
+            return;
+        this._applyingRefresh = true;
+        try {
+            const reply = await callDBus(
+                Gio.DBus.session,
+                DISPLAY_CONFIG_BUS,
+                DISPLAY_CONFIG_PATH,
+                DISPLAY_CONFIG_BUS,
+                'GetCurrentState',
+                null,
+                this._cancellable
+            );
+            if (this._destroyed)
+                return;
+
+            const [serial, monitors, logicalMonitors, props] = reply.recursiveUnpack();
+            const builtin = this._findBuiltinMonitor(monitors);
+            if (!builtin)
+                return;
+
+            const builtinConnector = builtin[0][0];
+            const currentMode = builtin[1].find(m => m[6]?.['is-current'] === true) || builtin[1][0];
+            const supported = Array.isArray(currentMode?.[5]) && currentMode[5].length > 0
+                ? currentMode[5]
+                : [requestedScale];
+            const targetScale = supported.reduce(
+                (best, s) => (Math.abs(s - requestedScale) < Math.abs(best - requestedScale) ? s : best),
+                supported[0]
+            );
+
+            const monitorByConnector = new Map();
+            for (const mon of monitors) {
+                const cur = mon[1].find(m => m[6]?.['is-current'] === true) || mon[1][0];
+                monitorByConnector.set(mon[0][0], {
+                    modeId: cur?.[0],
+                    underscan: mon[2]?.['is-underscanning'] === true,
+                });
+            }
+
+            const packedLogical = logicalMonitors.map(lm => {
+                const hasBuiltin = lm[5].some(m => m[0] === builtinConnector);
+                return [
+                    lm[0],
+                    lm[1],
+                    hasBuiltin ? targetScale : lm[2],
+                    lm[3],
+                    lm[4],
+                    lm[5].map(m => {
+                        const info = monitorByConnector.get(m[0]);
+                        const monProps = info?.underscan
+                            ? { enable_underscanning: new GLib.Variant('b', true) }
+                            : {};
+                        return [m[0], info?.modeId, monProps];
+                    }),
+                ];
+            });
+
+            const applyProps = {};
+            if (props && 'layout-mode' in props)
+                applyProps['layout-mode'] = new GLib.Variant('u', props['layout-mode']);
+
+            await callDBus(
+                Gio.DBus.session,
+                DISPLAY_CONFIG_BUS,
+                DISPLAY_CONFIG_PATH,
+                DISPLAY_CONFIG_BUS,
+                'ApplyMonitorsConfig',
+                new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', [serial, 2, packedLogical, applyProps]),
+                this._cancellable
+            );
+
+            if (!this._destroyed) {
+                this._currentScale = targetScale;
+                this._updateScaleButtons();
+            }
+        } catch (err) {
+            if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                console.error(`Pipa Controls: set scale failed: ${err.message}`);
         } finally {
             this._applyingRefresh = false;
         }
@@ -972,6 +1103,10 @@ class PipaControlsToggle extends QuickMenuToggle {
             this._touchpadSettings.disconnect(this._touchpadHandlerId);
             this._touchpadHandlerId = null;
         }
+        if (this._ambientHandlerId && this._powerSettings) {
+            this._powerSettings.disconnect(this._ambientHandlerId);
+            this._ambientHandlerId = null;
+        }
         if (this._extSettingsIds && this._settings) {
             for (const id of this._extSettingsIds)
                 this._settings.disconnect(id);
@@ -994,6 +1129,7 @@ class PipaControlsToggle extends QuickMenuToggle {
         this._settings = null;
         this._a11ySettings = null;
         this._touchpadSettings = null;
+        this._powerSettings = null;
 
         super.destroy();
     }

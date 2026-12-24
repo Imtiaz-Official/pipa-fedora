@@ -1,2 +1,3 @@
 [org/gnome/software]
 packaging-format-preference=['rpm', 'flatpak:flathub', 'flatpak']
+download-updates=true

@@ -11,8 +11,13 @@ KERNEL_IMAGE="${4:-}"
 PREBUILT_INITRD="${5:-}"
 DTB="/usr/lib/modules/$KERNEL_VERSION/dtb"
 INITRD_IMAGE="/usr/lib/modules/$KERNEL_VERSION/initramfs-$KERNEL_VERSION.img"
-KERNEL_DTB_IMAGE="${KERNEL_IMAGE}-dtb"
+KERNEL_DTB_IMAGE=""
 ABOOT_IMAGE="/boot/boot-$KERNEL_VERSION.img"
+
+cleanup() {
+    [ -n "$KERNEL_DTB_IMAGE" ] && rm -f "$KERNEL_DTB_IMAGE"
+}
+trap cleanup EXIT
 
 # Exit if mkbootimg not available
 command -v mkbootimg > /dev/null 2>&1 || exit 0
@@ -36,13 +41,14 @@ fi
 
 log "Building android boot for $KERNEL_VERSION"
 
+KERNEL_DTB_IMAGE="$(mktemp "/tmp/android-boot-${KERNEL_VERSION}.XXXXXX")"
 cat "$KERNEL_IMAGE" "$DTB" > "$KERNEL_DTB_IMAGE"
 
 CMDLINE="$(cat /etc/cmdline 2> /dev/null || true)"
 
 [ -z "$CMDLINE" ] && {
-    log "/etc/cmdline empty or not found. Reusing current cmdline"
-    CMDLINE="$(</proc/cmdline)"
+    log "/etc/cmdline empty or not found. Reusing filtered /proc/cmdline"
+    CMDLINE="$(tr ' ' '\n' < /proc/cmdline | grep -v '^androidboot\.' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
 }
 
 mkbootimg \
@@ -110,5 +116,6 @@ fi
 log "Flashing boot (${img_bytes} bytes) to device $device"
 dd if="$ABOOT_IMAGE" of="$device" bs=4M conv=fsync status=none
 sync
+blockdev --flushbufs "$device" > /dev/null 2>&1 || true
 qbootctl -m > /dev/null 2>&1 || true
 log "Done"

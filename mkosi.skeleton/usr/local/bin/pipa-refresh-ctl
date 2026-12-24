@@ -23,11 +23,16 @@ except (ImportError, ValueError):
 
 CONNECTOR = "DSI-1"
 STANDARD_RATES = (60, 90, 120, 144)
+LOW_BATTERY_PCT = 20.0
 DEFAULT_CONF = {
     "auto": 0,
     "high_hz": 120,
+    "ac_high_hz": 120,
     "idle_hz": 60,
-    "idle_ms": 3000,
+    "idle_ms": 10000,
+    # Opt-in: DSI-1 modesets on NT36532 unprepare the panel (~750-805ms blank)
+    # and re-flash Novatek touch firmware (~910-975ms touch/pen blackout).
+    "idle_drop": 0,
 }
 
 DISPLAY_BUS_NAME = "org.gnome.Mutter.DisplayConfig"
@@ -38,9 +43,20 @@ IDLE_BUS_NAME = "org.gnome.Mutter.IdleMonitor"
 IDLE_OBJ_PATH = "/org/gnome/Mutter/IdleMonitor/Core"
 IDLE_IFACE = "org.gnome.Mutter.IdleMonitor"
 
-PP_BUS_NAME = "net.hadess.PowerProfiles"
-PP_OBJ_PATH = "/net/hadess/PowerProfiles"
-PP_IFACE = "net.hadess.PowerProfiles"
+PP_ENDPOINTS = (
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles"),
+    (
+        "org.freedesktop.UPower.PowerProfiles",
+        "/org/freedesktop/UPower/PowerProfiles",
+        "org.freedesktop.UPower.PowerProfiles",
+    ),
+)
+
+UPOWER_BUS_NAME = "org.freedesktop.UPower"
+UPOWER_OBJ_PATH = "/org/freedesktop/UPower"
+UPOWER_IFACE = "org.freedesktop.UPower"
+UPOWER_DEV_OBJ_PATH = "/org/freedesktop/UPower/devices/DisplayDevice"
+UPOWER_DEV_IFACE = "org.freedesktop.UPower.Device"
 
 
 def get_conf_path() -> Path:
@@ -69,8 +85,11 @@ def load_config() -> dict[str, int]:
     except OSError:
         pass
     cfg["auto"] = 1 if cfg["auto"] else 0
+    cfg["idle_drop"] = 1 if cfg["idle_drop"] else 0
     if cfg["high_hz"] not in STANDARD_RATES:
         cfg["high_hz"] = DEFAULT_CONF["high_hz"]
+    if cfg["ac_high_hz"] not in STANDARD_RATES:
+        cfg["ac_high_hz"] = cfg["high_hz"]
     if cfg["idle_hz"] not in STANDARD_RATES:
         cfg["idle_hz"] = DEFAULT_CONF["idle_hz"]
     cfg["idle_ms"] = max(500, min(cfg["idle_ms"], 300000))
@@ -84,8 +103,10 @@ def save_config(cfg: dict[str, int]) -> None:
         "# Pipa Dynamic Refresh Rate configuration",
         f"auto={1 if cfg['auto'] else 0}",
         f"high_hz={cfg['high_hz']}",
+        f"ac_high_hz={cfg['ac_high_hz']}",
         f"idle_hz={cfg['idle_hz']}",
         f"idle_ms={cfg['idle_ms']}",
+        f"idle_drop={1 if cfg['idle_drop'] else 0}",
     ]
     tmp_path = conf_path.with_suffix(".conf.tmp")
     tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -116,36 +137,103 @@ def new_idle_proxy(bus: Gio.DBusConnection) -> Gio.DBusProxy:
     )
 
 
-def new_pp_proxy(bus: Gio.DBusConnection) -> Gio.DBusProxy:
-    return Gio.DBusProxy.new_sync(
+def new_pp_proxy(bus: Gio.DBusConnection) -> tuple[Gio.DBusProxy, str]:
+    last_proxy: Gio.DBusProxy | None = None
+    last_iface = PP_ENDPOINTS[0][2]
+    for bus_name, obj_path, iface in PP_ENDPOINTS:
+        proxy = Gio.DBusProxy.new_sync(
+            bus,
+            Gio.DBusProxyFlags.NONE,
+            None,
+            bus_name,
+            obj_path,
+            iface,
+            None,
+        )
+        if proxy.get_name_owner():
+            return proxy, iface
+        if last_proxy is None:
+            last_proxy = proxy
+            last_iface = iface
+    assert last_proxy is not None
+    return last_proxy, last_iface
+
+
+def new_upower_proxies(
+    bus: Gio.DBusConnection,
+) -> tuple[Gio.DBusProxy, Gio.DBusProxy]:
+    upower_proxy = Gio.DBusProxy.new_sync(
         bus,
         Gio.DBusProxyFlags.NONE,
         None,
-        PP_BUS_NAME,
-        PP_OBJ_PATH,
-        PP_IFACE,
+        UPOWER_BUS_NAME,
+        UPOWER_OBJ_PATH,
+        UPOWER_IFACE,
         None,
     )
+    dev_proxy = Gio.DBusProxy.new_sync(
+        bus,
+        Gio.DBusProxyFlags.NONE,
+        None,
+        UPOWER_BUS_NAME,
+        UPOWER_DEV_OBJ_PATH,
+        UPOWER_DEV_IFACE,
+        None,
+    )
+    return upower_proxy, dev_proxy
 
 
-def get_power_profile(pp_proxy: Gio.DBusProxy | None = None) -> str:
+def _read_proxy_prop(
+    proxy: Gio.DBusProxy, iface: str, prop_name: str
+) -> Any | None:
+    prop = proxy.get_cached_property(prop_name)
+    if prop is not None:
+        return prop.unpack()
+    res = proxy.call_sync(
+        "org.freedesktop.DBus.Properties.Get",
+        GLib.Variant("(ss)", (iface, prop_name)),
+        Gio.DBusCallFlags.NONE,
+        -1,
+        None,
+    )
+    return res.unpack()[0]
+
+
+def get_power_profile(
+    pp_proxy: Gio.DBusProxy | None = None,
+    pp_iface: str = PP_ENDPOINTS[0][2],
+) -> str:
     try:
         if pp_proxy is None:
             sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-            pp_proxy = new_pp_proxy(sys_bus)
-        prop = pp_proxy.get_cached_property("ActiveProfile")
-        if prop is not None:
-            return str(prop.unpack())
-        res = pp_proxy.call_sync(
-            "org.freedesktop.DBus.Properties.Get",
-            GLib.Variant("(ss)", (PP_IFACE, "ActiveProfile")),
-            Gio.DBusCallFlags.NONE,
-            -1,
-            None,
-        )
-        return str(res.unpack()[0])
+            pp_proxy, pp_iface = new_pp_proxy(sys_bus)
+        val = _read_proxy_prop(pp_proxy, pp_iface, "ActiveProfile")
+        return str(val) if val is not None else "unknown"
     except Exception:
         return "unknown"
+
+
+def get_power_state(
+    upower_proxy: Gio.DBusProxy | None = None,
+    dev_proxy: Gio.DBusProxy | None = None,
+) -> tuple[bool, float | None]:
+    ac_online = False
+    battery_pct: float | None = None
+    try:
+        if upower_proxy is None or dev_proxy is None:
+            sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            upower_proxy, dev_proxy = new_upower_proxies(sys_bus)
+        on_batt = _read_proxy_prop(upower_proxy, UPOWER_IFACE, "OnBattery")
+        if on_batt is not None:
+            ac_online = not bool(on_batt)
+        is_present = _read_proxy_prop(dev_proxy, UPOWER_DEV_IFACE, "IsPresent")
+        if is_present:
+            pct = _read_proxy_prop(dev_proxy, UPOWER_DEV_IFACE, "Percentage")
+            if pct is not None:
+                battery_pct = float(pct)
+    except Exception:
+        pass
+    return ac_online, battery_pct
 
 
 def get_display_state(display_proxy: Gio.DBusProxy) -> dict[str, Any]:
@@ -270,6 +358,7 @@ def apply_refresh_rate(
 def cmd_status() -> int:
     cfg = load_config()
     profile = get_power_profile()
+    ac_online, battery_pct = get_power_state()
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     display_proxy = new_display_proxy(bus)
     state = get_display_state(display_proxy)
@@ -287,14 +376,17 @@ def cmd_status() -> int:
             print(f"  Connector: {CONNECTOR}  |  Mode: unknown")
         print(f"  Supported: {'/'.join(str(r) for r in avail)} Hz")
 
-    print("=== Power Profile (net.hadess.PowerProfiles) ===")
-    print(f"  Active:    {profile}")
+    print("=== Power (PowerProfiles + UPower) ===")
+    batt_str = f"{battery_pct:.0f}%" if battery_pct is not None else "unknown"
+    print(f"  Profile:   {profile}  |  AC: {'online' if ac_online else 'battery'}  |  Battery: {batt_str}")
 
     print(f"=== Policy ({get_conf_path()}) ===")
     auto_str = "on" if cfg["auto"] else "off"
+    idle_drop_str = "on" if cfg["idle_drop"] else "off"
     print(
         f"  Auto VRR:  {auto_str}  |  high_hz={cfg['high_hz']}  |  "
-        f"idle_hz={cfg['idle_hz']}  |  idle_ms={cfg['idle_ms']}"
+        f"ac_high_hz={cfg['ac_high_hz']}  |  idle_hz={cfg['idle_hz']}  |  "
+        f"idle_ms={cfg['idle_ms']}  |  idle_drop={idle_drop_str}"
     )
     return 0
 
@@ -315,21 +407,29 @@ def cmd_set(hz: int, persistent: bool, verify_only: bool) -> int:
 def cmd_auto(
     enable: bool,
     high_hz: int | None,
+    ac_high_hz: int | None,
     idle_hz: int | None,
     idle_ms: int | None,
+    idle_drop: bool | None,
 ) -> int:
     cfg = load_config()
     cfg["auto"] = 1 if enable else 0
     if high_hz is not None:
         cfg["high_hz"] = high_hz
+    if ac_high_hz is not None:
+        cfg["ac_high_hz"] = ac_high_hz
     if idle_hz is not None:
         cfg["idle_hz"] = idle_hz
     if idle_ms is not None:
         cfg["idle_ms"] = max(500, min(idle_ms, 300000))
+    if idle_drop is not None:
+        cfg["idle_drop"] = 1 if idle_drop else 0
     save_config(cfg)
     print(
         f"auto={'on' if cfg['auto'] else 'off'} high_hz={cfg['high_hz']} "
-        f"idle_hz={cfg['idle_hz']} idle_ms={cfg['idle_ms']} ({get_conf_path()})"
+        f"ac_high_hz={cfg['ac_high_hz']} idle_hz={cfg['idle_hz']} "
+        f"idle_ms={cfg['idle_ms']} idle_drop={'on' if cfg['idle_drop'] else 'off'} "
+        f"({get_conf_path()})"
     )
     return 0
 
@@ -344,10 +444,14 @@ class RefreshDaemon:
 
         self.display_proxy = new_display_proxy(self.session_bus)
         self.idle_proxy = new_idle_proxy(self.session_bus)
-        self.pp_proxy = new_pp_proxy(self.system_bus)
+        self.pp_proxy, self.pp_iface = new_pp_proxy(self.system_bus)
+        self.upower_proxy, self.upower_dev_proxy = new_upower_proxies(self.system_bus)
 
         self.cfg = load_config()
-        self.power_profile = get_power_profile(self.pp_proxy)
+        self.power_profile = get_power_profile(self.pp_proxy, self.pp_iface)
+        self.ac_online, self.battery_pct = get_power_state(
+            self.upower_proxy, self.upower_dev_proxy
+        )
         self.is_idle = False
         self.idle_watch_id: int | None = None
         self.active_watch_id: int | None = None
@@ -359,9 +463,14 @@ class RefreshDaemon:
         self.idle_proxy.connect("g-signal", self._on_idle_signal)
         self.pp_proxy.connect("g-properties-changed", self._on_pp_props)
         self.pp_proxy.connect("notify::g-name-owner", self._on_pp_owner)
+        self.upower_proxy.connect("g-properties-changed", self._on_upower_props)
+        self.upower_proxy.connect("notify::g-name-owner", self._on_upower_owner)
+        self.upower_dev_proxy.connect("g-properties-changed", self._on_upower_props)
 
-        conf_file = Gio.File.new_for_path(str(get_conf_path()))
-        self.conf_monitor = conf_file.monitor_file(Gio.FileMonitorFlags.NONE, None)
+        conf_path = get_conf_path()
+        conf_path.parent.mkdir(parents=True, exist_ok=True)
+        conf_file = Gio.File.new_for_path(str(conf_path))
+        self.conf_monitor = conf_file.monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
         self.conf_monitor.connect("changed", self._on_conf_changed)
 
         add_unix_signal = GLibUnix.signal_add if GLibUnix is not None else GLib.unix_signal_add
@@ -390,6 +499,7 @@ class RefreshDaemon:
             Gio.FileMonitorEvent.CREATED,
             Gio.FileMonitorEvent.DELETED,
             Gio.FileMonitorEvent.MOVED_IN,
+            Gio.FileMonitorEvent.RENAMED,
         ):
             self._reload_config()
 
@@ -407,19 +517,21 @@ class RefreshDaemon:
     ) -> None:
         props = changed.unpack()
         if "PowerSaveMode" in props and props["PowerSaveMode"] == 0:
+            self._sync_watches()
             self._reconcile()
 
     def _on_idle_owner(self, _proxy: Gio.DBusProxy, _pspec: Any) -> None:
         self.idle_watch_id = None
         self.active_watch_id = None
         self.watch_idle_ms = None
+        self.is_idle = False
         if self.idle_proxy.get_name_owner():
             self._sync_watches()
             self._reconcile()
 
     def _on_pp_owner(self, _proxy: Gio.DBusProxy, _pspec: Any) -> None:
         if self.pp_proxy.get_name_owner():
-            self.power_profile = get_power_profile(self.pp_proxy)
+            self.power_profile = get_power_profile(self.pp_proxy, self.pp_iface)
             self._sync_watches()
             self._reconcile()
 
@@ -431,6 +543,37 @@ class RefreshDaemon:
             self.power_profile = str(props["ActiveProfile"])
             self._sync_watches()
             self._reconcile()
+
+    def _on_upower_owner(self, _proxy: Gio.DBusProxy, _pspec: Any) -> None:
+        if self.upower_proxy.get_name_owner():
+            self.ac_online, self.battery_pct = get_power_state(
+                self.upower_proxy, self.upower_dev_proxy
+            )
+            self._sync_watches()
+            self._reconcile()
+
+    def _on_upower_props(
+        self, _proxy: Gio.DBusProxy, changed: GLib.Variant, _invalidated: list[str]
+    ) -> None:
+        props = changed.unpack()
+        updated = False
+        if "OnBattery" in props:
+            self.ac_online = not bool(props["OnBattery"])
+            updated = True
+        if "Percentage" in props or "IsPresent" in props:
+            _ac, pct = get_power_state(self.upower_proxy, self.upower_dev_proxy)
+            self.battery_pct = pct
+            updated = True
+        if updated:
+            self._sync_watches()
+            self._reconcile()
+
+    def _is_low_battery(self) -> bool:
+        return (
+            not self.ac_online
+            and self.battery_pct is not None
+            and self.battery_pct <= LOW_BATTERY_PCT
+        )
 
     def _remove_watch(self, watch_id: int | None) -> None:
         if watch_id is None:
@@ -465,11 +608,47 @@ class RefreshDaemon:
             print(f"pipa-refresh-ctl: AddUserActiveWatch failed: {err}", file=sys.stderr)
 
     def _sync_watches(self) -> None:
-        # Disable IdleMonitor-based rate changes: DSI-1 modesets reset the Novatek
-        # touch controller and blank the panel (~1s flicker per tap). Auto mode
-        # tracks net.hadess.PowerProfiles only (power-saver -> 60 Hz).
+        # Only arm IdleMonitor watches when idle_drop is explicitly enabled.
+        # On NT36532 (DSI-1), every refresh change triggers a panel unprepare/prepare
+        # (~750-805 ms blank) + Novatek SPI touch firmware reload (~910-975 ms blackout).
+        need_watches = (
+            self.cfg["auto"] == 1
+            and self.cfg["idle_drop"] == 1
+            and self.power_profile != "power-saver"
+            and not self._is_low_battery()
+        )
+        if not need_watches:
+            self._clear_watches()
+            self.is_idle = False
+            return
+        if not self.idle_proxy.get_name_owner():
+            return
+
+        desired_ms = self.cfg["idle_ms"]
+        if self.idle_watch_id is not None and self.watch_idle_ms == desired_ms:
+            return
+
         self._clear_watches()
-        self.is_idle = False
+        try:
+            cur_idle = int(
+                self.idle_proxy.call_sync(
+                    "GetIdletime", None, Gio.DBusCallFlags.NONE, -1, None
+                ).unpack()[0]
+            )
+            self.is_idle = cur_idle >= desired_ms
+            res = self.idle_proxy.call_sync(
+                "AddIdleWatch",
+                GLib.Variant("(t)", (desired_ms,)),
+                Gio.DBusCallFlags.NONE,
+                -1,
+                None,
+            )
+            self.idle_watch_id = int(res.unpack()[0])
+            self.watch_idle_ms = desired_ms
+            if self.is_idle:
+                self._arm_active_watch()
+        except GLib.Error as err:
+            print(f"pipa-refresh-ctl: idle watch setup failed: {err}", file=sys.stderr)
 
     def _on_idle_signal(
         self,
@@ -478,13 +657,28 @@ class RefreshDaemon:
         signal_name: str,
         params: GLib.Variant,
     ) -> None:
-        return
+        if signal_name != "WatchFired":
+            return
+        wid = int(params.unpack()[0])
+        if wid == self.idle_watch_id:
+            self.is_idle = True
+            self._arm_active_watch()
+            self._reconcile()
+        elif wid == self.active_watch_id:
+            # Mutter automatically removes user-active watches once fired.
+            self.active_watch_id = None
+            self.is_idle = False
+            self._reconcile()
 
     def _desired_hz(self) -> int | None:
         if self.cfg["auto"] != 1:
             return None
-        if self.power_profile == "power-saver":
+        if self.power_profile == "power-saver" or self._is_low_battery():
             return self.cfg["idle_hz"]
+        if self.cfg["idle_drop"] == 1 and self.is_idle:
+            return self.cfg["idle_hz"]
+        if self.ac_online or self.power_profile == "performance":
+            return self.cfg["ac_high_hz"]
         return self.cfg["high_hz"]
 
     def _reconcile(self) -> None:
@@ -496,9 +690,22 @@ class RefreshDaemon:
         try:
             ok, msg = apply_refresh_rate(self.display_proxy, target_hz, method=1)
             if not ok:
-                print(f"pipa-refresh-ctl: {msg}", file=sys.stderr)
+                if target_hz != self.cfg["high_hz"]:
+                    ok, msg = apply_refresh_rate(
+                        self.display_proxy, self.cfg["high_hz"], method=1
+                    )
+                if not ok:
+                    print(f"pipa-refresh-ctl: {msg}", file=sys.stderr)
         except GLib.Error as err:
             print(f"pipa-refresh-ctl: ApplyMonitorsConfig failed: {err}", file=sys.stderr)
+            if target_hz != self.cfg["high_hz"]:
+                try:
+                    apply_refresh_rate(self.display_proxy, self.cfg["high_hz"], method=1)
+                except GLib.Error as fb_err:
+                    print(
+                        f"pipa-refresh-ctl: fallback ApplyMonitorsConfig failed: {fb_err}",
+                        file=sys.stderr,
+                    )
 
     def run(self) -> int:
         self._sync_watches()
@@ -528,9 +735,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_auto = sub.add_parser("auto", help="Configure dynamic refresh rate policy")
     p_auto.add_argument("state", choices=("on", "off"), help="Enable or disable auto refresh")
-    p_auto.add_argument("--high", type=int, choices=STANDARD_RATES, help="Active refresh rate (Hz)")
-    p_auto.add_argument("--idle", type=int, choices=STANDARD_RATES, help="Idle refresh rate (Hz)")
+    p_auto.add_argument("--high", type=int, choices=STANDARD_RATES, help="Active refresh rate on battery (Hz)")
+    p_auto.add_argument("--ac-high", type=int, choices=STANDARD_RATES, help="Active refresh rate on AC/performance (Hz)")
+    p_auto.add_argument("--idle", type=int, choices=STANDARD_RATES, help="Idle/power-saver refresh rate (Hz)")
     p_auto.add_argument("--idle-ms", type=int, help="Idle timeout in milliseconds")
+    idle_drop_group = p_auto.add_mutually_exclusive_group()
+    idle_drop_group.add_argument(
+        "--idle-drop", dest="idle_drop", action="store_true", default=None,
+        help="Enable IdleMonitor drop to idle Hz (causes DSI-1 modeset blanking)",
+    )
+    idle_drop_group.add_argument(
+        "--no-idle-drop", dest="idle_drop", action="store_false", default=None,
+        help="Disable IdleMonitor drop (adapt on PowerProfile/AC/battery only)",
+    )
 
     sub.add_parser("daemon", help="Run event-driven dynamic refresh rate daemon")
     return parser
@@ -548,8 +765,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_auto(
             enable=(args.state == "on"),
             high_hz=args.high,
+            ac_high_hz=args.ac_high,
             idle_hz=args.idle,
             idle_ms=args.idle_ms,
+            idle_drop=args.idle_drop,
         )
     if args.command == "daemon":
         return RefreshDaemon().run()

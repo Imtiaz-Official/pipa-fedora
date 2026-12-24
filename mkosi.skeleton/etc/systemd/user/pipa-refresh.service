@@ -8,6 +8,7 @@ ConditionEnvironment=XDG_CURRENT_DESKTOP=GNOME
 
 [Service]
 Type=simple
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/local/bin/pipa-refresh-ctl daemon
 Restart=on-failure
 RestartSec=3
