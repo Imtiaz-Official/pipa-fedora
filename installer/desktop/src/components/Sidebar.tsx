@@ -1,4 +1,4 @@
-import { Check, HardDrive, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Sun, UserCog, Zap } from "lucide-react";
+import { Check, HardDrive, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sparkles, Sun, UserCog, Zap } from "lucide-react";
 import { DeviceSnapshot } from "../types";
 
 export const STEPS = [
@@ -18,6 +18,7 @@ interface Props {
   onScan: () => void;
   onRestoreAndroid: () => void;
   onFixBrightness: () => void;
+  onOpenRecovery: () => void;
 }
 
 export function Sidebar({
@@ -29,6 +30,7 @@ export function Sidebar({
   onScan,
   onRestoreAndroid,
   onFixBrightness,
+  onOpenRecovery,
 }: Props) {
   const statusDotColor =
     snapshot.mode === "adb"
@@ -157,6 +159,15 @@ export function Sidebar({
           >
             <RotateCcw className="w-3 h-3" />
             Switch to Android
+          </button>
+
+          <button
+            onClick={onOpenRecovery}
+            disabled={busy}
+            className="w-full py-1.5 px-2.5 rounded-md bg-[#161922] hover:bg-[#1D212D] border border-[#222630] text-[11.5px] font-medium text-[#9CA3AF] hover:text-[#F3F4F6] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            Recovery & Utilities...
           </button>
         </div>
       </div>

@@ -95,6 +95,7 @@ pub struct LocalReleaseAssets {
     pub root_img: Option<AssetFileInfo>,
     pub installer_boot_img: Option<AssetFileInfo>,
     pub dualboot_apk: Option<AssetFileInfo>,
+    pub u_boot_img: Option<AssetFileInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -109,6 +110,7 @@ pub struct DeviceSnapshot {
     pub fastboot_serial: String,
     pub fastboot_product: String,
     pub fastboot_slot: String,
+    pub fastboot_unlocked: Option<bool>,
     pub serial_port: String,
     pub driver_warning: String,
     pub adb_path: Option<String>,

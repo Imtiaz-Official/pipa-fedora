@@ -56,7 +56,11 @@ export function StepDeviceRelease({
       warn: Boolean(snapshot.driverWarning),
       status: snapshot.fastbootSerial ? "Ready" : snapshot.driverWarning ? "No Driver" : "Offline",
       value: snapshot.fastbootSerial
-        ? `${snapshot.fastbootSerial} · Slot ${(snapshot.fastbootSlot || "?").toUpperCase()}`
+        ? `${snapshot.fastbootSerial} · Slot ${(snapshot.fastbootSlot || "?").toUpperCase()}${
+            snapshot.fastbootUnlocked !== null
+              ? ` · ${snapshot.fastbootUnlocked ? "Unlocked" : "Locked"}`
+              : ""
+          }`
         : snapshot.driverWarning || "Hold Vol Down + Power for Fastboot",
     },
     {
@@ -103,6 +107,14 @@ export function StepDeviceRelease({
       fileText: assets.dualbootApk
         ? `${assets.dualbootApk.name} (${formatBytes(assets.dualbootApk.sizeBytes)})`
         : "Optional 1-tap switcher app for HyperOS",
+    },
+    {
+      name: "U-Boot Mainline Boot",
+      ready: Boolean(assets.uBootImg),
+      optional: true,
+      fileText: assets.uBootImg
+        ? `${assets.uBootImg.name} (${formatBytes(assets.uBootImg.sizeBytes)})`
+        : "Optional RAM-bootable U-Boot image (u-boot-pipa.img)",
     },
   ];
 

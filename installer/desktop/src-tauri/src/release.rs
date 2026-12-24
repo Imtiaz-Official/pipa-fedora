@@ -2,6 +2,7 @@ use crate::models::{
     AssetFileInfo, LatestReleaseMeta, LocalReleaseAssets, ReleaseAssetMeta, GITHUB_API_LATEST,
 };
 use reqwest::header::{ACCEPT, RANGE, USER_AGENT};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,8 @@ pub fn discover_local_assets(
                 assets.root_img = file_info(p);
             } else if low == "boot.img" || low == "boot-gnome.img" {
                 assets.boot_img = file_info(p);
+            } else if low.contains("u-boot") && low.ends_with(".img") {
+                assets.u_boot_img = file_info(p);
             }
             if let Some(parent) = p.parent() {
                 search_dirs.push(parent.to_path_buf());
@@ -124,6 +127,39 @@ pub fn discover_local_assets(
                 }
             }
         }
+
+        if assets.u_boot_img.is_none() {
+            let mut cands: Vec<(bool, u128, PathBuf)> = Vec::new();
+            if let Ok(rd) = fs::read_dir(d) {
+                for e in rd.flatten() {
+                    let path = e.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if (name.starts_with("u-boot-pipa") || name.contains("u-boot"))
+                        && name.ends_with(".img")
+                    {
+                        let is_pipa = name.starts_with("u-boot-pipa");
+                        let mtime = e
+                            .metadata()
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0);
+                        cands.push((is_pipa, mtime, path));
+                    }
+                }
+            }
+            cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            if let Some((_, _, best)) = cands.first() {
+                assets.u_boot_img = file_info(best);
+            }
+        }
     }
 
     assets
@@ -170,6 +206,9 @@ pub fn auto_scan_pc_assets(work_dir: &Path, exe_dir: Option<&Path>) -> LocalRele
         }
         if out.dualboot_apk.is_none() {
             out.dualboot_apk = found.dualboot_apk;
+        }
+        if out.u_boot_img.is_none() {
+            out.u_boot_img = found.u_boot_img;
         }
     }
     out
@@ -387,6 +426,25 @@ where
     Ok((boot_out, root_out))
 }
 
+pub fn compute_file_sha256(path: &Path) -> Result<(u64, String), String> {
+    let mut f =
+        File::open(path).map_err(|e| format!("Failed opening {}: {}", path.display(), e))?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading {}: {}", path.display(), e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((total, format!("{:x}", hasher.finalize())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,14 +457,46 @@ mod tests {
         let z = tmp.join("pipa-fedora-45-gnome-test.zip");
         let ib = tmp.join("pipa-installer-boot.img");
         let apk = tmp.join("PipaDualBootSwitcher.apk");
+        let uboot = tmp.join("u-boot-pipa.img");
         fs::write(&z, b"PK\x05\x06").unwrap();
         fs::write(&ib, b"ANDROID!").unwrap();
         fs::write(&apk, b"PK").unwrap();
+        fs::write(&uboot, b"UBOOT").unwrap();
 
         let res = discover_local_assets(Some(&z), None);
         assert_eq!(res.fedora_archive.unwrap().name, "pipa-fedora-45-gnome-test.zip");
         assert_eq!(res.installer_boot_img.unwrap().name, "pipa-installer-boot.img");
         assert_eq!(res.dualboot_apk.unwrap().name, "PipaDualBootSwitcher.apk");
+        assert_eq!(res.u_boot_img.unwrap().name, "u-boot-pipa.img");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_compute_file_sha256() {
+        let tmp = std::env::temp_dir().join("pipa_rust_sha256_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let small = tmp.join("abc.bin");
+        fs::write(&small, b"abc").unwrap();
+        let (bytes, digest) = compute_file_sha256(&small).unwrap();
+        assert_eq!(bytes, 3);
+        assert_eq!(
+            digest,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        let multi_chunk = tmp.join("multi_chunk.bin");
+        let zeros = vec![0u8; 150_000];
+        fs::write(&multi_chunk, &zeros).unwrap();
+        let (bytes2, digest2) = compute_file_sha256(&multi_chunk).unwrap();
+        assert_eq!(bytes2, 150_000);
+        assert_eq!(
+            digest2,
+            format!("{:x}", Sha256::digest(&zeros))
+        );
+
+        assert!(compute_file_sha256(&tmp.join("missing.bin")).is_err());
         let _ = fs::remove_dir_all(&tmp);
     }
 }

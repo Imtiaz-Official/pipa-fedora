@@ -194,6 +194,21 @@ class TestPipaDualBootInstaller(unittest.TestCase):
         ])
         self.assertEqual(rc, 0)
 
+    def test_installer_agent_reclaim_support(self):
+        agent_path = Path(__file__).resolve().parent.parent / "initramfs" / "pipa-installer-agent.sh"
+        script = agent_path.read_text(encoding="utf-8")
+        self.assertIn("handle_reclaim()", script)
+        self.assertIn('RECLAIM)', script)
+        self.assertIn('handle_reclaim "$arg1"', script)
+        self.assertIn("PIPA_RESTORE_STOCK", script)
+        self.assertIn("ERR missing confirmation token PIPA_RESTORE_STOCK", script)
+        self.assertIn("grep -q '^/dev/sda' /proc/mounts", script)
+        self.assertIn("ERR unexpected partition after userdata", script)
+        self.assertIn("ud_start_512 % mult", script)
+        self.assertIn("sgdisk -i", script)
+        self.assertIn("sgdisk -v /dev/sda", script)
+        self.assertIn("OK RECLAIM_DONE ud=${ud_num}:${ud_start_lba}-${last_usable_lba}", script)
+
 
 if __name__ == "__main__":
     unittest.main()

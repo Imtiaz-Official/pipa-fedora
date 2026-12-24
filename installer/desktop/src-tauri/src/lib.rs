@@ -13,20 +13,20 @@ use crate::partition::{
     build_firstboot_env, compute_repartition_plan, detect_pc_iana_timezone,
 };
 use crate::release::{
-    auto_scan_pc_assets, discover_local_assets, download_file, extract_fedora_images,
-    fetch_latest_release,
+    auto_scan_pc_assets, compute_file_sha256, discover_local_assets, download_file,
+    extract_fedora_images, fetch_latest_release,
 };
 use crate::serial::{discover_serial_ports, PipaAgentClient};
 use chrono::Local;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct AppState {
     pub work_dir: PathBuf,
     pub exe_dir: Option<PathBuf>,
-    pub fb_cache: Mutex<HashMap<String, (String, String)>>,
+    pub fb_cache: Mutex<HashMap<String, (String, String, Option<bool>)>>,
     pub agent_port: Mutex<Option<String>>,
     pub last_probe: Mutex<Option<ProbeInfo>>,
     pub last_backup_dir: Mutex<Option<String>>,
@@ -402,6 +402,10 @@ async fn execute_repartition(
     }
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let runner = ToolRunner::new(st.work_dir.clone());
+        runner.check_adb_battery_min(20)?;
+        runner.verify_bootloader_unlocked()?;
+
         let port = st
             .agent_port
             .lock()
@@ -469,6 +473,7 @@ async fn flash_and_provision(
         if runner.adb.is_none() || runner.fastboot.is_none() {
             return Err("Platform Tools missing. Install in Step 1 first.".into());
         }
+        runner.check_adb_battery_min(20)?;
 
         emit_progress(&app, 5.0, "Extracting boot.img & root.img...", None, None);
         let extract_dir = st.work_dir.join("extracted");
@@ -503,6 +508,7 @@ async fn flash_and_provision(
         emit_progress(&app, 26.0, "Waiting for Fastboot...", None, None);
         runner.wait_for_fastboot(45)?;
         runner.verify_pipa_fastboot()?;
+        runner.verify_bootloader_unlocked()?;
 
         emit_progress(&app, 32.0, "Flashing boot_b...", None, None);
         emit_log(&app, "INFO", "Flashing boot_b...");
@@ -649,11 +655,353 @@ async fn install_dualboot_apk(
     .map_err(|e| e.to_string())?
 }
 
+fn ensure_fastboot_mode(
+    app: &AppHandle,
+    state: &AppState,
+    runner: &ToolRunner,
+    wait_secs: u64,
+) -> Result<(), String> {
+    if runner.fastboot.is_none() {
+        return Err("Platform Tools (fastboot) not found. Install in Step 1 first.".into());
+    }
+
+    if runner.fastboot_devices().is_empty() {
+        for port in discover_serial_ports(false) {
+            if let Ok(mut cli) = PipaAgentClient::connect(&port) {
+                emit_progress(
+                    app,
+                    20.0,
+                    &format!("Rebooting installer ({}) to Fastboot...", port),
+                    None,
+                    None,
+                );
+                emit_log(
+                    app,
+                    "INFO",
+                    &format!("Rebooting installer agent ({}) into Fastboot...", port),
+                );
+                let _ = cli.reboot("bootloader");
+                *state.agent_port.lock().unwrap() = None;
+                break;
+            }
+        }
+    }
+
+    if runner.fastboot_devices().is_empty() && !runner.adb_devices().is_empty() {
+        emit_progress(app, 25.0, "Rebooting Android tablet into Fastboot...", None, None);
+        emit_log(app, "INFO", "Rebooting tablet from Android into Fastboot...");
+        runner.reboot_adb_to_bootloader()?;
+    } else if runner.fastboot_devices().is_empty() {
+        emit_progress(
+            app,
+            25.0,
+            "Waiting for Fastboot (hold Vol Down + Power)...",
+            None,
+            None,
+        );
+    }
+
+    runner.wait_for_fastboot(wait_secs)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn sha256_file(path: String, app: AppHandle) -> Result<BackupFileResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = PathBuf::from(path.trim());
+        let file_name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.clone());
+        emit_log(&app, "INFO", &format!("Computing SHA-256 for {}...", file_name));
+        emit_progress(&app, 15.0, &format!("Hashing {}...", file_name), None, None);
+        let (bytes, sha256) = compute_file_sha256(&p)?;
+        emit_log(
+            &app,
+            "OK",
+            &format!("SHA-256 {}: {} bytes | {}", file_name, bytes, sha256),
+        );
+        emit_progress(&app, 100.0, &format!("Verified SHA-256 for {}", file_name), None, None);
+        Ok(BackupFileResult {
+            file_name,
+            bytes,
+            sha256,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ram_boot_uboot(
+    u_boot_path: String,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let p = PathBuf::from(u_boot_path.trim());
+    if !p.is_file() {
+        return Err(format!("U-Boot image not found: {}", u_boot_path));
+    }
+
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let runner = ToolRunner::new(st.work_dir.clone());
+        ensure_fastboot_mode(&app, &st, &runner, 45)?;
+        runner.verify_pipa_fastboot()?;
+        runner.verify_bootloader_unlocked()?;
+
+        let fname = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "u-boot.img".into());
+        emit_progress(
+            &app,
+            65.0,
+            &format!("RAM-booting {} (zero writes)...", fname),
+            None,
+            None,
+        );
+        runner.fastboot_boot_ram(&p, false, |lvl, msg| emit_log(&app, lvl, msg))?;
+        emit_log(&app, "OK", &format!("RAM-booted {} cleanly.", fname));
+        emit_progress(&app, 100.0, &format!("RAM-booted {}.", fname), None, None);
+        Ok(format!("RAM-booted {} cleanly.", fname))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn restore_stock_boot_backup(
+    backup_dir: String,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let bdir = PathBuf::from(backup_dir.trim());
+    if !bdir.is_dir() {
+        return Err(format!("Backup directory not found: {}", backup_dir));
+    }
+    let boot_a = bdir.join("boot_a.img");
+    let dtbo_a = bdir.join("dtbo_a.img");
+    if !boot_a.is_file() {
+        return Err(format!("Missing boot_a.img in {}", bdir.display()));
+    }
+    if !dtbo_a.is_file() {
+        return Err(format!("Missing dtbo_a.img in {}", bdir.display()));
+    }
+
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let runner = ToolRunner::new(st.work_dir.clone());
+        ensure_fastboot_mode(&app, &st, &runner, 45)?;
+        runner.verify_pipa_fastboot()?;
+        runner.verify_bootloader_unlocked()?;
+
+        emit_progress(&app, 50.0, "Flashing boot_a from backup...", None, None);
+        emit_log(&app, "INFO", &format!("Flashing boot_a ({})...", boot_a.display()));
+        runner.fastboot_flash("boot_a", &boot_a)?;
+        emit_log(&app, "OK", "Restored boot_a.");
+
+        emit_progress(&app, 75.0, "Flashing dtbo_a from backup...", None, None);
+        emit_log(&app, "INFO", &format!("Flashing dtbo_a ({})...", dtbo_a.display()));
+        runner.fastboot_flash("dtbo_a", &dtbo_a)?;
+        emit_log(&app, "OK", "Restored dtbo_a.");
+
+        emit_progress(&app, 92.0, "Setting active slot A & rebooting...", None, None);
+        runner.fastboot_set_active("a")?;
+        runner.fastboot_reboot()?;
+        emit_log(&app, "OK", "Restored stock boot_a + dtbo_a and rebooting into Slot A.");
+        emit_progress(&app, 100.0, "Restored stock boot_a & dtbo_a (Slot A).", None, None);
+        Ok("Restored stock boot_a and dtbo_a, set active slot A, and rebooting.".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn remove_dualboot_reclaim_storage(
+    installer_boot_path: Option<String>,
+    confirm_token: String,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    if confirm_token.trim() != "REMOVE_DUALBOOT" {
+        return Err(
+            "Type REMOVE_DUALBOOT in uppercase to confirm removing Fedora partitions and wiping userdata."
+                .into(),
+        );
+    }
+
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let runner = ToolRunner::new(st.work_dir.clone());
+        if runner.fastboot.is_none() {
+            return Err("Platform Tools (fastboot) not found. Install in Step 1 first.".into());
+        }
+
+        let mut agent_port: Option<String> = None;
+        if let Some(cur) = st.agent_port.lock().unwrap().clone() {
+            if PipaAgentClient::connect(&cur)
+                .and_then(|mut c| c.ping(1))
+                .is_ok()
+            {
+                agent_port = Some(cur);
+            }
+        }
+        if agent_port.is_none() {
+            for port in discover_serial_ports(false) {
+                if PipaAgentClient::connect(&port)
+                    .and_then(|mut c| c.ping(1))
+                    .is_ok()
+                {
+                    agent_port = Some(port);
+                    break;
+                }
+            }
+        }
+
+        if agent_port.is_none() {
+            runner.check_adb_battery_min(20)?;
+            if runner.fastboot_devices().is_empty() {
+                if !runner.adb_devices().is_empty() {
+                    emit_progress(
+                        &app,
+                        15.0,
+                        "Rebooting Android tablet into Fastboot...",
+                        None,
+                        None,
+                    );
+                    emit_log(&app, "INFO", "Rebooting tablet from Android into Fastboot...");
+                    runner.reboot_adb_to_bootloader()?;
+                } else {
+                    emit_progress(
+                        &app,
+                        15.0,
+                        "Waiting for Fastboot (hold Vol Down + Power)...",
+                        None,
+                        None,
+                    );
+                }
+                runner.wait_for_fastboot(45)?;
+            }
+
+            runner.verify_pipa_fastboot()?;
+            runner.verify_bootloader_unlocked()?;
+
+            let boot_str = installer_boot_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "pipa-installer-boot.img not selected or found in Step 1.".to_string()
+                })?;
+            let boot_path = PathBuf::from(boot_str);
+            if !boot_path.is_file() {
+                return Err(format!("Installer boot image not found: {}", boot_str));
+            }
+
+            emit_progress(
+                &app,
+                35.0,
+                "Booting RAM-only pipa-installer-boot.img...",
+                None,
+                None,
+            );
+            runner.fastboot_boot_ram(&boot_path, true, |lvl, msg| emit_log(&app, lvl, msg))?;
+            emit_progress(&app, 50.0, "Waiting for USB serial handshake...", None, None);
+            agent_port = Some(runner.wait_for_agent(45)?);
+        }
+
+        let port = agent_port.unwrap();
+        *st.agent_port.lock().unwrap() = Some(port.clone());
+
+        emit_progress(
+            &app,
+            65.0,
+            "Restoring stock GPT layout (removing esp/linux, expanding userdata)...",
+            None,
+            None,
+        );
+        emit_log(&app, "INFO", "Reclaiming stock GPT layout via installer agent...");
+        let mut cli = PipaAgentClient::connect(&port)?;
+        let res = cli.reclaim_stock_layout("PIPA_RESTORE_STOCK")?;
+        emit_log(&app, "OK", &format!("Stock layout restored: {}", res));
+
+        emit_progress(&app, 80.0, "Rebooting installer to Fastboot...", None, None);
+        let _ = cli.reboot("bootloader");
+        *st.agent_port.lock().unwrap() = None;
+        *st.last_probe.lock().unwrap() = None;
+
+        runner.wait_for_fastboot(45)?;
+        runner.verify_pipa_fastboot()?;
+        emit_progress(&app, 92.0, "Setting active slot A & rebooting...", None, None);
+        runner.fastboot_set_active("a")?;
+        runner.fastboot_reboot()?;
+        emit_log(
+            &app,
+            "OK",
+            "Dual-boot removed, stock layout restored, rebooting into Android (Slot A).",
+        );
+        emit_progress(
+            &app,
+            100.0,
+            "Stock layout restored! Boot Android once to format userdata.",
+            None,
+            None,
+        );
+        Ok(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = Arc::new(AppState::new());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    use windows_sys::Win32::Graphics::Dwm::{
+                        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+                        DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    };
+                    let dark: i32 = 1;
+                    let caption_color: u32 = 0x0014_100E; // #0E1014 (0x00BBGGRR)
+                    let text_color: u32 = 0x00F6_F4F3;    // #F3F4F6
+                    let border_color: u32 = 0x002C_231F;  // #1F232C
+                    unsafe {
+                        let h = hwnd.0 as _;
+                        let _ = DwmSetWindowAttribute(
+                            h,
+                            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                            &dark as *const i32 as _,
+                            std::mem::size_of::<i32>() as u32,
+                        );
+                        let _ = DwmSetWindowAttribute(
+                            h,
+                            DWMWA_CAPTION_COLOR as u32,
+                            &caption_color as *const u32 as _,
+                            std::mem::size_of::<u32>() as u32,
+                        );
+                        let _ = DwmSetWindowAttribute(
+                            h,
+                            DWMWA_TEXT_COLOR as u32,
+                            &text_color as *const u32 as _,
+                            std::mem::size_of::<u32>() as u32,
+                        );
+                        let _ = DwmSetWindowAttribute(
+                            h,
+                            DWMWA_BORDER_COLOR as u32,
+                            &border_color as *const u32 as _,
+                            std::mem::size_of::<u32>() as u32,
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_device_snapshot,
@@ -671,6 +1019,10 @@ pub fn run() {
             restore_android_slot_a,
             fix_brightness_adb,
             install_dualboot_apk,
+            sha256_file,
+            ram_boot_uboot,
+            restore_stock_boot_backup,
+            remove_dualboot_reclaim_storage,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pipa Dual-Boot Studio");

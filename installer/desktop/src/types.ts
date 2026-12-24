@@ -70,6 +70,7 @@ export interface LocalReleaseAssets {
   rootImg: AssetFileInfo | null;
   installerBootImg: AssetFileInfo | null;
   dualbootApk: AssetFileInfo | null;
+  uBootImg: AssetFileInfo | null;
 }
 
 export interface DeviceSnapshot {
@@ -90,6 +91,7 @@ export interface DeviceSnapshot {
   fastbootSerial: string;
   fastbootProduct: string;
   fastbootSlot: string;
+  fastbootUnlocked: boolean | null;
   serialPort: string;
   driverWarning: string;
   adbPath: string | null;

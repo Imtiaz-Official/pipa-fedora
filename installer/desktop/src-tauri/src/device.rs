@@ -16,6 +16,14 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+fn parse_fastboot_bool(val: &str) -> Option<bool> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "yes" | "true" | "1" => Some(true),
+        "no" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 fn run_hidden(bin: &str, args: &[&str]) -> Result<Output, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args);
@@ -273,7 +281,38 @@ impl ToolRunner {
         Ok(self.fastboot_getvar("current-slot"))
     }
 
-    pub fn detect_snapshot(&mut self, fb_cache: &mut HashMap<String, (String, String)>) -> DeviceSnapshot {
+    pub fn verify_bootloader_unlocked(&self) -> Result<(), String> {
+        if self.fastboot_devices().is_empty() {
+            return Ok(());
+        }
+        let unlocked = self.fastboot_getvar("unlocked");
+        match unlocked.trim().to_ascii_lowercase().as_str() {
+            "no" | "false" | "0" => Err(
+                "Bootloader is LOCKED (unlocked=no). Unlock Xiaomi Pad 6 bootloader via Mi Unlock before proceeding."
+                    .into(),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn check_adb_battery_min(&self, min_pct: u8) -> Result<(), String> {
+        if !self.adb_devices().is_empty() {
+            if let Some(pct) = self.adb_battery_pct() {
+                if pct < min_pct {
+                    return Err(format!(
+                        "Battery is {}% (below {}% minimum). Charge your Pad 6 before repartitioning or flashing.",
+                        pct, min_pct
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn detect_snapshot(
+        &mut self,
+        fb_cache: &mut HashMap<String, (String, String, Option<bool>)>,
+    ) -> DeviceSnapshot {
         self.refresh_tools();
         let mut snap = DeviceSnapshot {
             mode: "none".into(),
@@ -296,18 +335,20 @@ impl ToolRunner {
 
         if let Some(ser) = fb.first() {
             snap.fastboot_serial = ser.clone();
-            let (prod, slot) = if let Some(cached) = fb_cache.get(ser) {
+            let (prod, slot, unlocked) = if let Some(cached) = fb_cache.get(ser) {
                 cached.clone()
             } else {
                 let p = self.fastboot_getvar("product");
                 let s = self.fastboot_getvar("current-slot");
+                let u = parse_fastboot_bool(&self.fastboot_getvar("unlocked"));
                 if !p.is_empty() {
-                    fb_cache.insert(ser.clone(), (p.clone(), s.clone()));
+                    fb_cache.insert(ser.clone(), (p.clone(), s.clone(), u));
                 }
-                (p, s)
+                (p, s, u)
             };
             snap.fastboot_product = prod.clone();
             snap.fastboot_slot = slot.clone();
+            snap.fastboot_unlocked = unlocked;
             if !prod.is_empty() && !is_pipa_identifier(&prod) {
                 snap.mode = "wrong_device".into();
                 snap.headline = format!("Wrong Device ({})", prod);
@@ -326,7 +367,11 @@ impl ToolRunner {
                     ser,
                     if prod.is_empty() { "pipa" } else { &prod }
                 );
-                snap.hint = "Ready! You can probe/backup or flash directly from Fastboot.".into();
+                snap.hint = if unlocked == Some(false) {
+                    "WARNING: Bootloader is LOCKED (unlocked=no). Unlock Xiaomi Pad 6 bootloader via Mi Unlock before flashing or booting.".into()
+                } else {
+                    "Ready! You can probe/backup or flash directly from Fastboot.".into()
+                };
             }
             return snap;
         }

@@ -353,6 +353,121 @@ handle_repart() {
     usb_send "OK REPART_DONE ud=${ud_num}:${ud_start_lba}-${ud_end_lba} linux=${lx_num}:${linux_start_lba}-${last_usable_lba}"
 }
 
+handle_reclaim() {
+    token="$1"
+
+    if [ "$token" != "PIPA_RESTORE_STOCK" ]; then
+        usb_send "ERR missing confirmation token PIPA_RESTORE_STOCK"
+        return
+    fi
+
+    # Abort if anything on /dev/sda is mounted
+    if grep -q '^/dev/sda' /proc/mounts 2>/dev/null; then
+        usb_send "ERR /dev/sda partition is currently mounted"
+        return
+    fi
+
+    # Locate userdata and optional esp/linux partitions on /dev/sda
+    ud_num=""
+    ud_start_512=""
+    esp_num=""
+    lx_num=""
+    for pdir in /sys/class/block/sda[0-9]*; do
+        [ -d "$pdir" ] || continue
+        pnum=""
+        pname=""
+        while IFS='=' read -r k v; do
+            case "$k" in
+                PARTN) pnum="$v" ;;
+                PARTNAME) pname="$v" ;;
+            esac
+        done < "$pdir/uevent"
+        pstart="$(cat "$pdir/start" 2>/dev/null || echo 0)"
+        case "$pname" in
+            userdata)
+                ud_num="$pnum"
+                ud_start_512="$pstart"
+                ;;
+            esp)
+                esp_num="$pnum"
+                ;;
+            linux)
+                lx_num="$pnum"
+                ;;
+        esac
+    done
+
+    if [ -z "$ud_num" ]; then
+        usb_send "ERR userdata partition not found on /dev/sda"
+        return
+    fi
+
+    # Safety invariant: every partition following userdata must strictly be esp or linux
+    for pdir in /sys/class/block/sda[0-9]*; do
+        [ -d "$pdir" ] || continue
+        pnum=""
+        pname=""
+        while IFS='=' read -r k v; do
+            case "$k" in
+                PARTN) pnum="$v" ;;
+                PARTNAME) pname="$v" ;;
+            esac
+        done < "$pdir/uevent"
+        pstart="$(cat "$pdir/start" 2>/dev/null || echo 0)"
+        if [ "$pnum" -gt "$ud_num" ] || [ "$pstart" -gt "$ud_start_512" ]; then
+            if [ "$pname" != "esp" ] && [ "$pname" != "linux" ]; then
+                usb_send "ERR unexpected partition after userdata: ${pname:-unknown} (part $pnum)"
+                return
+            fi
+        fi
+    done
+
+    disk_bytes="$(blockdev --getsize64 /dev/sda)"
+    sector_bytes="$(cat /sys/block/sda/queue/logical_block_size 2>/dev/null || echo 4096)"
+    mult=$((sector_bytes / 512))
+    if [ "$((ud_start_512 % mult))" -ne 0 ]; then
+        usb_send "ERR userdata start sector ($ud_start_512) not aligned to logical sector ($sector_bytes)"
+        return
+    fi
+
+    ud_start_lba=$((ud_start_512 / mult))
+    total_lba=$((disk_bytes / sector_bytes))
+    align_lba=$((1048576 / sector_bytes))   # 1 MiB in logical sectors (256 on 4K UFS)
+    tail_lba=$((4 * align_lba))             # 4 MiB tail safety margin for backup GPT
+    last_usable_lba=$(((total_lba - tail_lba) / align_lba * align_lba - 1))
+
+    # Preserve original userdata type GUID
+    ud_type_guid="$(sgdisk -i "$ud_num" /dev/sda 2>/dev/null | awk '/Partition GUID code:/ {print $4}')"
+    [ -z "$ud_type_guid" ] && ud_type_guid="1B81E7E6-F50D-419B-A739-2AEEF8DA3335"
+
+    screen "[CMD] RECLAIM /dev/sda: restoring userdata #${ud_num} (${ud_start_lba}..${last_usable_lba})"
+
+    set --
+    [ -n "$lx_num" ] && set -- "$@" -d "$lx_num"
+    [ -n "$esp_num" ] && set -- "$@" -d "$esp_num"
+    set -- "$@" -d "$ud_num" \
+        -n "${ud_num}:${ud_start_lba}:${last_usable_lba}" \
+        -c "${ud_num}:userdata" \
+        -t "${ud_num}:${ud_type_guid}" \
+        /dev/sda
+
+    if ! sgdisk "$@" >/tmp/sgdisk.log 2>&1; then
+        usb_send "ERR sgdisk failed: $(tr '\n' ' ' < /tmp/sgdisk.log)"
+        return
+    fi
+
+    if ! sgdisk -v /dev/sda >/tmp/sgverify.log 2>&1; then
+        usb_send "ERR sgdisk verify failed: $(tr '\n' ' ' < /tmp/sgverify.log)"
+        return
+    fi
+
+    sync
+    reread_sda
+
+    screen "[OK] RECLAIM completed cleanly!"
+    usb_send "OK RECLAIM_DONE ud=${ud_num}:${ud_start_lba}-${last_usable_lba}"
+}
+
 handle_provision() {
     b64_payload="$1"
     if [ -z "$b64_payload" ]; then
@@ -429,6 +544,9 @@ while true; do
             ;;
         REPART)
             handle_repart "$arg1" "$arg2" "$arg3"
+            ;;
+        RECLAIM)
+            handle_reclaim "$arg1"
             ;;
         PROVISION)
             handle_provision "$arg1"

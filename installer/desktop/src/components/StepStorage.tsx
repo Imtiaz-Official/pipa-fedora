@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Lock } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Lock, TableProperties } from "lucide-react";
 import { useState } from "react";
 import { ProbeInfo, RepartitionPlan } from "../types";
 import { StudioCheckbox } from "./StudioControls";
@@ -17,6 +17,7 @@ interface Props {
   onToggleEsp: (val: boolean) => void;
   onToggleSkipRepart: (val: boolean) => void;
   onExecuteRepartition: (confirmToken: string) => void;
+  onInspectGpt: () => void;
 }
 
 export function StepStorage({
@@ -33,6 +34,7 @@ export function StepStorage({
   onToggleEsp,
   onToggleSkipRepart,
   onExecuteRepartition,
+  onInspectGpt,
 }: Props) {
   const [confirmText, setConfirmText] = useState("");
 
@@ -71,13 +73,25 @@ export function StepStorage({
               4096-byte UFS LBA arithmetic · 1 MiB aligned · preserves rescue partition 33.
             </p>
           </div>
-          <div className="bg-[#0D0F13] border border-[#1C2029] px-3 py-1.5 rounded-lg">
-            <StudioCheckbox
-              checked={skipRepart}
-              onChange={onToggleSkipRepart}
-              accent="emerald"
-              label="Skip Repartitioning"
-            />
+          <div className="flex items-center gap-2">
+            {probe && (
+              <button
+                type="button"
+                onClick={onInspectGpt}
+                className="px-2.5 py-1.5 rounded-lg bg-[#191D26] hover:bg-[#212632] border border-[#282E3B] text-xs font-medium text-[#E5E7EB] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <TableProperties className="w-3.5 h-3.5 text-[#9CA3AF]" />
+                Inspect GPT ({probe.partitions.length})
+              </button>
+            )}
+            <div className="bg-[#0D0F13] border border-[#1C2029] px-3 py-1.5 rounded-lg">
+              <StudioCheckbox
+                checked={skipRepart}
+                onChange={onToggleSkipRepart}
+                accent="emerald"
+                label="Skip Repartitioning"
+              />
+            </div>
           </div>
         </div>
 

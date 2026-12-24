@@ -4,6 +4,8 @@ import { open, confirm, message } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowRight, Gauge } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConsoleDrawer } from "./components/ConsoleDrawer";
+import { GptTableModal } from "./components/GptTableModal";
+import { RecoveryModal } from "./components/RecoveryModal";
 import { Sidebar, STEPS } from "./components/Sidebar";
 import { StepAccount } from "./components/StepAccount";
 import { StepBackup } from "./components/StepBackup";
@@ -12,6 +14,7 @@ import { StepFlash } from "./components/StepFlash";
 import { StepStorage } from "./components/StepStorage";
 import { TitleBar } from "./components/TitleBar";
 import {
+  BackupFileResult,
   BackupSummary,
   DeviceSnapshot,
   FirstBootConfig,
@@ -32,6 +35,7 @@ const INITIAL_SNAPSHOT: DeviceSnapshot = {
   fastbootSerial: "",
   fastbootProduct: "",
   fastbootSlot: "",
+  fastbootUnlocked: null,
   serialPort: "",
   driverWarning: "",
   adbPath: null,
@@ -53,7 +57,10 @@ export function App() {
     rootImg: null,
     installerBootImg: null,
     dualbootApk: null,
+    uBootImg: null,
   });
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [gptOpen, setGptOpen] = useState(false);
   const [probe, setProbe] = useState<ProbeInfo | null>(null);
   const [probePort, setProbePort] = useState<string | null>(null);
   const [backup, setBackup] = useState<BackupSummary | null>(null);
@@ -308,6 +315,80 @@ export function App() {
       await invoke("fix_brightness_adb");
     });
 
+  const handleVerifySha256 = async (path: string): Promise<BackupFileResult | null> => {
+    try {
+      const res = await invoke<BackupFileResult>("sha256_file", { path });
+      pushLog("OK", `SHA-256 (${res.fileName}): ${res.sha256}`);
+      return res;
+    } catch (e) {
+      const msg = String(e);
+      pushLog("ERR", msg);
+      await message(msg, { title: "SHA-256 Verification", kind: "error" });
+      return null;
+    }
+  };
+
+  const handleRamBootUboot = async (uBootPath?: string) => {
+    let target = uBootPath || assets.uBootImg?.path;
+    if (!target) {
+      const sel = await open({
+        title: "Select Mainline U-Boot Image (u-boot-pipa.img)",
+        filters: [{ name: "Boot Image", extensions: ["img"] }],
+      });
+      if (typeof sel !== "string") return;
+      target = sel;
+    }
+    await runAction(async () => {
+      const msgText = await invoke<string>("ram_boot_uboot", { uBootPath: target });
+      pushLog("OK", msgText);
+      await message(msgText, { title: "U-Boot RAM Boot", kind: "info" });
+    });
+  };
+
+  const handleRestoreBackup = async (backupDir?: string) => {
+    let targetDir = backupDir || backup?.dir;
+    if (!targetDir) {
+      const sel = await open({
+        title: "Select Safety Backup Folder",
+        directory: true,
+      });
+      if (typeof sel !== "string") return;
+      targetDir = sel;
+    }
+    const ok = await confirm(
+      `Restore stock boot_a, boot_b, dtbo_a, and dtbo_b from:\n${targetDir}\n\nMake sure the tablet is in Fastboot mode.`,
+      { title: "Confirm Stock Boot Restore", kind: "warning" }
+    );
+    if (!ok) return;
+    await runAction(async () => {
+      const msgText = await invoke<string>("restore_stock_boot_backup", {
+        backupDir: targetDir,
+      });
+      pushLog("OK", msgText);
+      setRecoveryOpen(false);
+      await message(msgText, { title: "Stock Boot Restored", kind: "info" });
+    });
+  };
+
+  const handleRemoveDualBoot = async (confirmToken?: string) => {
+    const ok = await confirm(
+      "Remove Fedora Linux & EFI ESP partitions and reclaim storage back into Android userdata?\n\nThis will erase Fedora Linux and requires Android userdata to be formatted/restored.",
+      { title: "Confirm Remove Dual-Boot", kind: "warning" }
+    );
+    if (!ok) return;
+    await runAction(async () => {
+      const msgText = await invoke<string>("remove_dualboot_reclaim_storage", {
+        installerBootPath: assets.installerBootImg?.path ?? null,
+        confirmToken: confirmToken ?? "RECLAIM",
+      });
+      pushLog("OK", msgText);
+      setProbe(null);
+      setSkipRepart(false);
+      setRecoveryOpen(false);
+      await message(msgText, { title: "Dual-Boot Removed", kind: "info" });
+    });
+  };
+
   const navigateStep = (nextIdx: number) => {
     const clamped = Math.max(0, Math.min(STEPS.length - 1, nextIdx));
     if (step === 3 && clamped !== 3 && config.username && config.password && config.hostname) {
@@ -340,6 +421,7 @@ export function App() {
           onScan={() => pollDevice(true)}
           onRestoreAndroid={handleRestoreAndroid}
           onFixBrightness={handleFixBrightness}
+          onOpenRecovery={() => setRecoveryOpen(true)}
         />
 
         <main className="flex-1 min-w-0 flex flex-col bg-[#0B0C0F]">
@@ -401,6 +483,7 @@ export function App() {
                   onToggleEsp={setIncludeEsp}
                   onToggleSkipRepart={setSkipRepart}
                   onExecuteRepartition={handleExecuteRepartition}
+                  onInspectGpt={() => setGptOpen(true)}
                 />
               )}
               {step === 3 && (
@@ -495,6 +578,26 @@ export function App() {
           </footer>
         </main>
       </div>
+
+      <RecoveryModal
+        open={recoveryOpen}
+        onClose={() => setRecoveryOpen(false)}
+        snapshot={snapshot}
+        assets={assets}
+        backup={backup}
+        busy={busy}
+        onVerifyFileSha256={handleVerifySha256}
+        onRamBootUboot={handleRamBootUboot}
+        onRestoreBackup={handleRestoreBackup}
+        onRemoveDualBoot={handleRemoveDualBoot}
+        onInstallTools={handleInstallTools}
+      />
+
+      <GptTableModal
+        open={gptOpen}
+        probe={probe}
+        onClose={() => setGptOpen(false)}
+      />
     </div>
   );
 }

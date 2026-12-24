@@ -408,6 +408,18 @@ impl SerialPort {
 // High-Level Pipa Installer Agent Client
 // ============================================================================
 
+pub const RECLAIM_CONFIRM_TOKEN: &str = "PIPA_RESTORE_STOCK";
+
+pub(crate) fn validate_reclaim_token(confirm_token: &str) -> Result<(), String> {
+    if confirm_token != RECLAIM_CONFIRM_TOKEN {
+        return Err(format!(
+            "Refusing to send RECLAIM without {} token.",
+            RECLAIM_CONFIRM_TOKEN
+        ));
+    }
+    Ok(())
+}
+
 pub struct PipaAgentClient {
     ser: SerialPort,
 }
@@ -614,6 +626,18 @@ impl PipaAgentClient {
         Ok(reply)
     }
 
+    pub fn reclaim_stock_layout(&mut self, confirm_token: &str) -> Result<String, String> {
+        validate_reclaim_token(confirm_token)?;
+        self.ser.drain();
+        self.ser
+            .write_all(format!("RECLAIM {}\n", confirm_token).as_bytes())?;
+        let reply = self.ser.read_line(Duration::from_secs(60))?;
+        if !reply.starts_with("OK ") {
+            return Err(format!("Stock layout reclaim failed on tablet: {}", reply));
+        }
+        Ok(reply)
+    }
+
     pub fn provision(&mut self, env_content: &str) -> Result<String, String> {
         let b64 = B64.encode(env_content.as_bytes());
         self.ser.drain();
@@ -652,5 +676,13 @@ mod tests {
         assert_eq!(len, payload.len());
         assert_eq!(parsed, crc);
         assert!(unpack_chunk_header(b"BADHEADER!").is_err());
+    }
+
+    #[test]
+    fn test_reclaim_stock_layout_requires_token() {
+        assert!(validate_reclaim_token("PIPA_RESTORE_STOCK").is_ok());
+        assert!(validate_reclaim_token("").is_err());
+        assert!(validate_reclaim_token("PIPA_WIPE_USERDATA").is_err());
+        assert!(validate_reclaim_token("pipa_restore_stock").is_err());
     }
 }
