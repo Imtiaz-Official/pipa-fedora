@@ -73,6 +73,17 @@ fi
 
 log "Boot has been built to $ABOOT_IMAGE"
 
+# Keep uncompressed/copy artifacts updated for Pipa Boot Manager (slot_b chainloader)
+if [ -f /boot/pipa-boot.cfg ] || [ -f /pipa-boot.cfg ] || [ -f /boot/teto/teto.cfg ] || [ -f /etc/pipa-boot-manager ]; then
+    cp -fL "$KERNEL_IMAGE" "/boot/vmlinuz-$KERNEL_VERSION" 2>/dev/null || true
+    cp -fL "$KERNEL_IMAGE" "/boot/vmlinuz" 2>/dev/null || true
+    cp -fL "$INITRD_IMAGE" "/boot/initramfs-$KERNEL_VERSION.img" 2>/dev/null || true
+    cp -fL "$INITRD_IMAGE" "/boot/initramfs.img" 2>/dev/null || true
+    [ -f "$DTB" ] && cp -fL "$DTB" "/boot/sm8250-xiaomi-pipa.dtb" 2>/dev/null || true
+    log "Pipa Boot Manager detected; staged /boot artifacts and preserving boot_b"
+    exit 0
+fi
+
 # Skip hardware flashing inside chroot / image-build environments
 if [ ! -e '/dev/disk/by-partlabel/boot_a' ] || [ ! -e '/dev/disk/by-partlabel/boot_b' ]; then
     exit 0
