@@ -526,15 +526,17 @@ jobs:
           echo "date=${date_tag}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
+          mkdir -p ota-dist
           chmod +x .github/scripts/build-ota-overlay.sh .github/scripts/generate-ota-manifest.py
-          .github/scripts/build-ota-overlay.sh mkosi.skeleton dist/pipa-ota-overlay.tar.gz
+          .github/scripts/build-ota-overlay.sh mkosi.skeleton ota-dist/pipa-ota-overlay.tar.gz
+          cp dist/*.rpm ota-dist/
 
           sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null 2>&1 || true
           libcam_sha="$(gh api "repos/Imtiaz-Official/pipa-fedora-packages/commits?path=libcamera&per_page=1" --jq '.[0].sha // ""' 2>/dev/null | cut -c1-12 || true)"
           python3 .github/scripts/generate-ota-manifest.py \
-            --dist-dir dist \
-            --out dist/ota-manifest.json \
-            --tag "${tag}" \
+            --dist-dir ota-dist \
+            --out ota-dist/ota-manifest.json \
+            --tag "ota-latest" \
             --fedora-version "${FEDORA_VER}" \
             --builder-sha "${BUILDER_SHA}" \
             --pkg-sha "${PKG_SHA}" \
@@ -598,6 +600,7 @@ jobs:
           name: Fedora ${{ needs.prepare.outputs.fedora_version }} GNOME · Kernel ${{ needs.build-kernel.outputs.kernel_evr }} (${{ steps.meta.outputs.date }})
           body_path: release_body.md
           generate_release_notes: true
+          make_latest: true
           files: dist/*
           draft: false
 
@@ -605,11 +608,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p ota-dist
-          cp dist/*.rpm dist/pipa-ota-overlay.tar.gz dist/ota-manifest.json ota-dist/
           (cd ota-dist && sha256sum * > SHA256SUMS.txt)
           if ! gh release view ota-latest >/dev/null 2>&1; then
-            gh release create ota-latest --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay) synced from ${{ steps.meta.outputs.tag }}"
+            gh release create ota-latest --prerelease --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay) synced from ${{ steps.meta.outputs.tag }}"
           else
             # Remove stale RPMs so only the latest EVR set lives on ota-latest
             for old_asset in $(gh release view ota-latest --json assets --jq '.assets[].name | select(endswith(".rpm"))'); do
@@ -617,4 +618,4 @@ jobs:
             done
           fi
           gh release upload ota-latest ota-dist/* --clobber
-          gh release edit ota-latest --notes "Rolling OTA channel (RPMs + userspace overlay) synced from ${GITHUB_REF_NAME} / ${{ steps.meta.outputs.tag }} (kernel-pipa ${{ needs.build-kernel.outputs.kernel_evr }})."
+          gh release edit ota-latest --prerelease --notes "Rolling OTA channel (RPMs + userspace overlay) synced from ${GITHUB_REF_NAME} / ${{ steps.meta.outputs.tag }} (kernel-pipa ${{ needs.build-kernel.outputs.kernel_evr }})."

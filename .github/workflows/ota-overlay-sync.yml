@@ -40,7 +40,7 @@ jobs:
           fedora_ver="${fedora_ver:-45}"
 
           if ! gh release view ota-latest >/dev/null 2>&1; then
-            gh release create ota-latest --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay)"
+            gh release create ota-latest --prerelease --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay)"
           fi
 
           mkdir -p prev
@@ -78,3 +78,4 @@ jobs:
           (cd all-assets && sha256sum * > ../ota-dist/SHA256SUMS.txt)
 
           gh release upload ota-latest ota-dist/pipa-ota-overlay.tar.gz ota-dist/ota-manifest.json ota-dist/SHA256SUMS.txt --clobber
+          gh release edit ota-latest --prerelease

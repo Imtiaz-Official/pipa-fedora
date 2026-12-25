@@ -249,7 +249,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view ota-latest >/dev/null 2>&1; then
-            gh release create ota-latest --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay)"
+            gh release create ota-latest --prerelease --title "Pipa Fedora OTA Latest" --notes "Rolling OTA channel (RPMs + userspace overlay)"
           fi
 
           if [ "${{ needs.build-libcamera.result }}" = "skipped" ]; then
@@ -282,4 +282,4 @@ jobs:
           done
 
           gh release upload ota-latest ota-dist/* --clobber
-          gh release edit ota-latest --notes "Rolling OTA channel (kernel-pipa ${KERNEL_EVR}, packages ${PKG_SHA}, overlay ${BUILDER_SHA})."
+          gh release edit ota-latest --prerelease --notes "Rolling OTA channel (kernel-pipa ${KERNEL_EVR}, packages ${PKG_SHA}, overlay ${BUILDER_SHA})."
